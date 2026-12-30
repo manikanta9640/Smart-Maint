@@ -15,6 +15,7 @@ from db_config import get_connection, read_sql_df
 from nl_assistant import answer_planning_question
 from planner_engine import run_planner_pipeline
 from seed_and_preprocess import seed_smartmaint_database
+from web_alerts import render_alerts
 
 st.set_page_config(
     page_title="SmartMaint AI Spare Parts & Maintenance Planner",
@@ -82,6 +83,7 @@ try:
     with planner_lock():
         run_planner_pipeline(conn, horizon_days=horizon_days, demand_multiplier=demand_mult,
                              lead_time_multiplier=lead_time_mult)
+        render_alerts(conn, user["role"], (horizon_days, demand_mult, lead_time_mult) == (30, 1.0, 1.0))
 
     priorities_df = read_sql_df(
         """
