@@ -10,6 +10,7 @@ from db_config import read_sql_df
 
 
 
+
 def _mail_config():
     email_settings = st.secrets.get("email", {})
 
