@@ -67,34 +67,43 @@ def describe(row):
 
 
 def send(cfg, subject, body):
+    import smtplib
+    import ssl
+    from email.message import EmailMessage
+
     msg = EmailMessage()
     msg["From"] = cfg.sender
     msg["To"] = cfg.to
     msg["Subject"] = subject
     msg.set_content(body)
 
-    ctx = ssl.create_default_context()
+    context = ssl.create_default_context()
 
     try:
         if cfg.port == 465:
             with smtplib.SMTP_SSL(
-                cfg.host, 465, timeout=40, context=ctx
-            ) as client:
-                client.login(cfg.user, cfg.password)
-                client.send_message(msg)
+                cfg.host,
+                465,
+                timeout=30,
+                context=context
+            ) as server:
+                server.login(cfg.user, cfg.password)
+                server.send_message(msg)
 
         elif cfg.port == 587:
             with smtplib.SMTP(
-                cfg.host, 587, timeout=40
-            ) as client:
-                client.ehlo()
-                client.starttls(context=ctx)
-                client.ehlo()
-                client.login(cfg.user, cfg.password)
-                client.send_message(msg)
+                cfg.host,
+                587,
+                timeout=30
+            ) as server:
+                server.ehlo()
+                server.starttls(context=context)
+                server.ehlo()
+                server.login(cfg.user, cfg.password)
+                server.send_message(msg)
 
         else:
-            raise ValueError("Unsupported SMTP port")
+            raise ValueError("Invalid SMTP port")
 
     except Exception as exc:
         print(
