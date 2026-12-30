@@ -79,23 +79,18 @@ def send(cfg, subject, body):
                 server.send_message(msg)
 
         elif cfg.port == 587:
-            with smtplib.SMTP(
-                cfg.host,
-                cfg.port,
-                timeout=30
-            ) as server:
-                stage = "SMTP handshake"
-                server.ehlo()
+           
+        with smtplib.SMTP(
+          cfg.host,
+          cfg.port,
+          timeout=30
+      ) as server:
+    server.ehlo()
+    server.starttls(context=context)
+    server.ehlo()
+    server.login(cfg.user, cfg.password)
+    server.send_message(msg)
 
-                stage = "STARTTLS"
-                server.starttls(context=context)
-                server.ehlo()
-
-                stage = "logging in"
-                server.login(cfg.user, cfg.password)
-
-                stage = "sending email"
-                server.send_message(msg)
 
         else:
             raise ValueError("SMTP port must be 465 or 587")
