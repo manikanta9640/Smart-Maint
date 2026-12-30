@@ -53,7 +53,7 @@ with st.sidebar:
     demand_mult = st.slider("Production Demand Multiplier", min_value=0.7, max_value=1.6, value=1.0, step=0.1)
     lead_time_mult = st.slider("Supplier Delay Multiplier", min_value=0.8, max_value=2.0, value=1.0, step=0.1)
 
-        st.divider()
+    st.divider()
     st.subheader("Email Alert Settings")
 
     with st.form("email_settings"):
