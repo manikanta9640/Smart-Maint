@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import IsolationForest
 
 from db_config import get_connection, read_sql_df
 
@@ -35,6 +36,17 @@ def _linear_slope(values: np.ndarray) -> float:
     x = np.arange(len(values), dtype=float)
     slope, _ = np.polyfit(x, values, 1)
     return float(slope)
+
+
+def ml_anomaly_share(readings: pd.DataFrame) -> float:
+    """Share of the last 14 readings an Isolation Forest finds unlike this asset's earlier ones."""
+    cols = ["vibration_mm_s", "temperature_c", "pressure_bar"]
+    data = readings[cols].astype(float).dropna()
+    if len(data) < 44:  # at least 30 readings to learn from, plus 14 to check
+        return 0.0
+    model = IsolationForest(n_estimators=100, contamination=0.05, random_state=42)
+    model.fit(data.iloc[:-21])
+    return float((model.predict(data.tail(14)) == -1).mean())
 
 
 def compute_maintenance_priorities(
@@ -96,6 +108,8 @@ def compute_maintenance_priorities(
         vib_z, temp_z, press_drop_z, anomaly_rate = np.nan_to_num(
             [vib_z, temp_z, press_drop_z, anomaly_rate]).tolist()
 
+        ml_share = ml_anomaly_share(a_read)
+
         sensor_signal = (
             0.9 * max(0.0, vib_z)
             + 0.7 * max(0.0, temp_z)
@@ -103,10 +117,11 @@ def compute_maintenance_priorities(
             + 3.5 * max(0.0, vib_slope)
             + 0.5 * max(0.0, temp_slope)
             + 2.2 * anomaly_rate
+            + 1.5 * ml_share
         )
         history_signal = 0.35 * min(3, emergency_cnt) + 0.65 * min(2, len(note_hits))
         raw_logit = -2.4 + 0.75 * sensor_signal + history_signal + 0.5 * max(0.0, load_factor - 0.9)
-        failure_risk = round(100.0 * _sigmoid(raw_logit), 1)
+        failure_risk = round(min(95.0, 100.0 * _sigmoid(raw_logit)), 1)
 
         a_bom = bom_df[bom_df["asset_id"] == aid]
         shortage_parts = []
@@ -157,6 +172,8 @@ def compute_maintenance_priorities(
             reasons.append(f"temperature rising (+{temp_z:.1f}σ)")
         if press_drop_z > 1.5:
             reasons.append(f"pressure dropping (-{press_drop_z:.1f}σ)")
+        if ml_share >= 0.3:
+            reasons.append(f"ML model flags {ml_share:.0%} of recent readings as unusual")
         if note_hits:
             reasons.append(f"maintenance notes flag: {', '.join(note_hits)}")
         if bottleneck_days > 0:
@@ -175,6 +192,7 @@ def compute_maintenance_priorities(
             + "."
         )
         factors = {
+            "ml_anomaly_share_14d": round(ml_share, 2),
             "vibration_z": round(float(vib_z), 2),
             "temperature_z": round(float(temp_z), 2),
             "pressure_drop_z": round(float(press_drop_z), 2),
@@ -276,10 +294,11 @@ def compute_demand_forecasts_and_alerts(
         SELECT wop.part_id, COALESCE(SUM(wop.qty_used), 0) AS scheduled_qty
         FROM dbo.work_order_parts wop
         JOIN dbo.work_orders wo ON wop.work_order_id = wo.work_order_id
-        WHERE wo.status = 'Scheduled'
+        WHERE wo.status = 'Scheduled' AND wo.scheduled_or_completed_at <= ?
         GROUP BY wop.part_id
         """,
         conn,
+        params=(anchor_date + timedelta(days=horizon_days),),
     )
 
     risk_map = dict(zip(priorities_df["asset_id"], priorities_df["failure_risk_score"]))
@@ -290,7 +309,7 @@ def compute_demand_forecasts_and_alerts(
     for _, part in parts_df.iterrows():
         pid = part["part_id"]
         scheduled_qty = float(sched_map.get(pid, 0.0))
-        hist_30d = (float(hist_map.get(pid, 0.0)) / 6.0) * demand_multiplier
+        hist_30d = (float(hist_map.get(pid, 0.0)) / 180.0) * horizon_days * demand_multiplier
 
         linked_assets = bom_df[bom_df["part_id"] == pid]
         risk_driven_qty = 0.0
@@ -301,9 +320,9 @@ def compute_demand_forecasts_and_alerts(
             expected_qty = a_risk * float(link["qty_per_replacement"]) * (1.2 if is_crit else 0.7)
             risk_driven_qty += expected_qty
             if a_risk >= 0.45:
-                driving_assets.append(f"{link['asset_name']} ({a_risk * 100:.0f}% risk)")
+                driving_assets.append(f"{link['asset_name']} (risk score {a_risk * 100:.0f})")
 
-        predicted_unscheduled = round(0.45 * hist_30d + 0.85 * risk_driven_qty, 2)
+        predicted_unscheduled = round(0.45 * hist_30d + 0.85 * risk_driven_qty * horizon_days / 30.0, 2)
         total_demand = round(scheduled_qty + predicted_unscheduled, 2)
 
         base_lead = float(part["avg_lead_time_days"] or 7)

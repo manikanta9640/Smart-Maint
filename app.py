@@ -114,7 +114,7 @@ try:
     holding_saved = float(forecasts_df["estimated_holding_cost_saved"].sum())
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("High-Risk Assets (>=50%)", high_risk_cnt, f"of {len(priorities_df)} monitored")
+    c1.metric("High-Risk Assets (score 50+)", high_risk_cnt, f"of {len(priorities_df)} monitored")
     c2.metric("Shortage Alerts (Crit/Warn)", critical_shortages, "parts needing action")
     c3.metric("Recommended Reorder Spend", f"${reorder_spend:,.0f}", "targeted urgent & routine")
     c4.metric("Carrying Cost Avoided", f"${holding_saved:,.0f}/yr", "via Hold recommendations")
@@ -223,6 +223,7 @@ try:
             "What if supplier lead times increase by 40%?",
             "Which parts are overstocked or on hold?",
             "Show cleaned duplicate part names",
+            "What can we postpone?",
         ]
         cols = st.columns(3)
         for i, sq in enumerate(sample_qs):

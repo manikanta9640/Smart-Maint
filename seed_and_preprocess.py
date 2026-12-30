@@ -98,7 +98,7 @@ def seed_smartmaint_database(
 
     rng = random.Random(seed)
     np_rng = np.random.default_rng(seed)
-    anchor_date = datetime(2026, 12, 17, 8, 0, 0)
+    anchor_date = datetime.now().replace(hour=8, minute=0, second=0, microsecond=0)
 
     cursor = conn.cursor()
     try:

@@ -83,7 +83,7 @@ def answer_planning_question(
                 )
                 lines = [
                     f"**{row['asset_name']} (`{row['asset_id']}`)** — Priority Rank **#{row['priority_rank']}** "
-                    f"(Score: {row['priority_score']}, Failure Risk: {row['failure_risk_score']}%)",
+                    f"(Score: {row['priority_score']}, Risk Score: {row['failure_risk_score']})",
                     f"- **Action:** {row['recommended_action']}",
                     f"- **Parts Readiness:** {row['parts_readiness_status']} | **Est. Labor:** {row['estimated_hours_required']} hrs",
                     f"- **Why:** {row['explanation_text']}",
@@ -102,11 +102,35 @@ def answer_planning_question(
                     f"**{row['canonical_name']} (`{row['part_id']}`)** — Urgency: **{row['reorder_urgency']}** "
                     f"(Alert: {row['shortage_alert_level']})\n"
                     f"- **Stock on Hand:** {row['stock_on_hand']} | **Open PO:** {row['open_po_qty']} | "
-                    f"**30d Forecast:** {row['total_predicted_demand']} units\n"
+                    f"**Forecast:** {row['total_predicted_demand']} units\n"
                     f"- **Suggested Reorder Qty:** {row['recommended_reorder_qty']} units "
                     f"(Effective Lead Time: {row['effective_lead_time_days']} days)\n"
                     f"- **Explanation:** {row['explanation_text']}"
                 )
+
+        # Postpone / defer questions: the opposite of the priority list
+        if any(w in ql for w in ("postpone", "defer", "can wait", "put off", "skip")):
+            hours = _extract_hours_budget(ql)
+            used, later = 0.0, []
+            for _, r in priorities_df.iterrows():
+                if hours is None:
+                    wait = r["failure_risk_score"] < 45
+                else:
+                    wait = used + float(r["estimated_hours_required"]) > hours
+                    if not wait:
+                        used += float(r["estimated_hours_required"])
+                if wait:
+                    later.append(r)
+            if not later:
+                return "Nothing is a safe candidate to postpone right now."
+            lines = ["**Jobs you can postpone (lowest priority first):**"]
+            for r in reversed(later):
+                warn = " ⚠️ High risk: add technician hours if possible." if r["failure_risk_score"] >= 45 else ""
+                lines.append(
+                    f"- **{r['asset_name']}** (rank #{r['priority_rank']}, risk score {r['failure_risk_score']}, "
+                    f"parts: {r['parts_readiness_status']}){warn}"
+                )
+            return "\n".join(lines)
 
         # 2. Technician capacity-constrained maintenance schedule
         hours_budget = _extract_hours_budget(ql)
@@ -128,7 +152,7 @@ def answer_planning_question(
             for r in selected:
                 lines.append(
                     f"- **Rank #{r['priority_rank']} — {r['asset_name']}** ({r['estimated_hours_required']} hrs, "
-                    f"Risk {r['failure_risk_score']}%, Parts: {r['parts_readiness_status']}): {r['recommended_action']}"
+                    f"Risk score {r['failure_risk_score']}, Parts: {r['parts_readiness_status']}): {r['recommended_action']}"
                 )
             return "\n".join(lines)
 
@@ -159,7 +183,7 @@ def answer_planning_question(
             for _, r in holds.iterrows():
                 lines.append(
                     f"- `{r['part_id']}` **{r['canonical_name']}** ({r['abc_class']}/{r['ved_class']}): "
-                    f"Stock = {r['stock_on_hand']} ({r['days_of_supply']}d supply vs 30d demand {r['total_predicted_demand']})"
+                    f"Stock = {r['stock_on_hand']} ({r['days_of_supply']}d supply vs forecast demand {r['total_predicted_demand']})"
                 )
             return "\n".join(lines)
 
@@ -183,7 +207,7 @@ def answer_planning_question(
                 lines.append(
                     f"- **[{r['reorder_urgency']}]** `{r['part_id']}` **{r['canonical_name']}** — "
                     f"Order **{r['recommended_reorder_qty']}** units (Stock: {r['stock_on_hand']}, "
-                    f"30d Demand: {r['total_predicted_demand']}, Supply: {r['days_of_supply']}d)\n"
+                    f"Forecast demand: {r['total_predicted_demand']}, Supply: {r['days_of_supply']}d)\n"
                     f"  *Reason:* {r['explanation_text']}"
                 )
             return "\n".join(lines)
@@ -193,7 +217,7 @@ def answer_planning_question(
         for _, r in priorities_df.head(5).iterrows():
             lines.append(
                 f"- **#{r['priority_rank']} {r['asset_name']}** (`{r['production_line']}`) — "
-                f"Priority {r['priority_score']} | Risk {r['failure_risk_score']}% | "
+                f"Priority {r['priority_score']} | Risk score {r['failure_risk_score']} | "
                 f"Parts: **{r['parts_readiness_status']}**\n"
                 f"  *{r['explanation_text']}*"
             )
