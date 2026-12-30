@@ -63,7 +63,7 @@ def render_alerts(conn, role, default_scenario):
         st.header("Email alerts")
         cfg = _mail_config()
         if not cfg:
-            st.caption("Add SMTP_USER, SMTP_PASSWORD and ALERT_TO to the app secrets.")
+            st.caption("Enter your email details in the sidebar settings.")
             return
         alerts = stock_alerts(read_sql_df(SQL, conn), 7)
         st.caption(f"{len(alerts)} parts need attention. Recipient: {cfg.to}")
