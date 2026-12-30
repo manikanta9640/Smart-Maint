@@ -53,9 +53,29 @@ with st.sidebar:
     demand_mult = st.slider("Production Demand Multiplier", min_value=0.7, max_value=1.6, value=1.0, step=0.1)
     lead_time_mult = st.slider("Supplier Delay Multiplier", min_value=0.8, max_value=2.0, value=1.0, step=0.1)
 
-    recalc_clicked = st.button("Recalculate AI Plan", type="primary", width="stretch")
-    confirm = st.checkbox("Yes, erase all data and load sample data")
-    reseed_clicked = st.button("Load sample data (admin)", disabled=not confirm, width="stretch")
+        st.divider()
+    st.subheader("Email Alert Settings")
+
+    with st.form("email_settings"):
+        smtp_user = st.text_input("SMTP_USER")
+
+        smtp_password = st.text_input(
+            "SMTP_PASSWORD",
+            type="password"
+        )
+
+        alert_to = st.text_input("ALERT_TO")
+
+        save_email = st.form_submit_button("Save Email Settings")
+
+        if save_email:
+            if smtp_user and smtp_password and alert_to:
+                st.session_state["SMTP_USER"] = smtp_user
+                st.session_state["SMTP_PASSWORD"] = smtp_password
+                st.session_state["ALERT_TO"] = alert_to
+                st.success("Email settings saved!")
+            else:
+                st.error("Please enter all email details.")
 
 try:
     conn = get_connection()
