@@ -31,12 +31,12 @@ def _mail_config():
     )
 
     cfg = SimpleNamespace(
-        host=st.secrets.get("SMTP_HOST", "kavurimanikanta4433@gmail.com"),
-        port=int(st.secrets.get("SMTP_PORT", 587)),
-        user=user,
-        password=password.replace(" ", ""),
-        sender=user,
-        to=recipient,
+    host="smtp.gmail.com",
+    port=587,
+    user=user.strip(),
+    password=password.replace(" ", "").strip(),
+    sender=user.strip(),
+    to=recipient.strip(),
     )
 
     return cfg if cfg.user and cfg.password and cfg.to else None
