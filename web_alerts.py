@@ -8,20 +8,34 @@ from db_config import read_sql_df, setting
 
 
 def _mail_config():
+    email_settings = st.secrets.get("email", {})
 
-    cfg = SimpleNamespace(
-
-        host="smtp.gmail.com",
-        port=587,
-
-        user=st.session_state.get("SMTP_USER", ""),
-        password=st.session_state.get("SMTP_PASSWORD", "").replace(" ", ""),
-
-        to=st.session_state.get("ALERT_TO", ""),
-
+    user = (
+        st.session_state.get("SMTP_USER")
+        or st.secrets.get("SMTP_USER", "")
+        or email_settings.get("sender", "")
     )
 
-    cfg.sender = cfg.user
+    password = (
+        st.session_state.get("SMTP_PASSWORD")
+        or st.secrets.get("SMTP_PASSWORD", "")
+        or email_settings.get("password", "")
+    )
+
+    recipient = (
+        st.session_state.get("ALERT_TO")
+        or st.secrets.get("ALERT_TO", "")
+        or email_settings.get("receiver", "")
+    )
+
+    cfg = SimpleNamespace(
+        host=st.secrets.get("SMTP_HOST", "smtp.gmail.com"),
+        port=int(st.secrets.get("SMTP_PORT", 587)),
+        user=user,
+        password=password.replace(" ", ""),
+        sender=user,
+        to=recipient,
+    )
 
     return cfg if cfg.user and cfg.password and cfg.to else None
 
@@ -57,10 +71,18 @@ def _deliver(conn, cfg, alerts, only_new):
 
 def render_alerts(conn, role, default_scenario):
     """Sidebar panel for admins and editors."""
-    if role == "viewer":
-        return
-    with st.sidebar:
-        st.header("Email alerts")
+    except Exception as exc:
+    conn.rollback()
+
+    print(
+        f"Alert email failed: {type(exc).__name__}: {exc}",
+        flush=True
+    )
+
+    st.error(
+        f"Email failed: {type(exc).__name__}. "
+        "Check the application logs for details."
+    )
         cfg = _mail_config()
         if not cfg:
             st.caption("Enter your email details in the sidebar settings.")
