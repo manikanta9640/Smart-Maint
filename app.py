@@ -93,7 +93,7 @@ try:
 
     def count(table):
         return int(read_sql_df(f"SELECT COUNT(*) AS cnt FROM dbo.{table}", conn).iloc[0]["cnt"])
-
+    reseed_clicked = st.button("Reseed Database")
     if reseed_clicked and user["role"] == "admin":
         seed_smartmaint_database(conn)
     if not count("assets") or not count("spare_parts"):
