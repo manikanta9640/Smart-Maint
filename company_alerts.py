@@ -11,6 +11,17 @@ from email.message import EmailMessage
 from email.headerregistry import Address
 from pathlib import Path
 import pandas as pd
+import socket
+
+print("SMTP DNS TEST:", flush=True)
+
+try:
+    print(
+        socket.gethostbyname("smtp.gmail.com"),
+        flush=True
+    )
+except Exception as e:
+    print(f"DNS FAILED: {e}", flush=True)
 
 SQL = """
                 SELECT p.part_id, p.canonical_name, p.stock_on_hand, p.reorder_point,
