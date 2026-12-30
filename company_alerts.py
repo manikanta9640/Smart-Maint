@@ -57,18 +57,40 @@ def describe(row):
 
 def send(cfg, subject, body):
     msg = EmailMessage()
-    msg['From'], msg['To'], msg['Subject'] = cfg.sender, cfg.to, subject
+    msg["From"] = cfg.sender
+    msg["To"] = cfg.to
+    msg["Subject"] = subject
     msg.set_content(body)
+
     ctx = ssl.create_default_context()
-    if cfg.port == 465:
-        client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=25, context=ctx)
-    else:
-        client = smtplib.SMTP(cfg.host, cfg.port, timeout=25)
-    with client:
-        if cfg.port != 465:
-            client.starttls(context=ctx)
-        client.login(cfg.user, cfg.password)
-        client.send_message(msg)
+
+    try:
+        if cfg.port == 465:
+            with smtplib.SMTP_SSL(
+                cfg.host, 465, timeout=40, context=ctx
+            ) as client:
+                client.login(cfg.user, cfg.password)
+                client.send_message(msg)
+
+        elif cfg.port == 587:
+            with smtplib.SMTP(
+                cfg.host, 587, timeout=40
+            ) as client:
+                client.ehlo()
+                client.starttls(context=ctx)
+                client.ehlo()
+                client.login(cfg.user, cfg.password)
+                client.send_message(msg)
+
+        else:
+            raise ValueError("Unsupported SMTP port")
+
+    except Exception as exc:
+        print(
+            f"SMTP ERROR: {type(exc).__name__}: {exc}",
+            flush=True
+        )
+        raise
 
 
 def notify(alerts, state, scope, deliver):
