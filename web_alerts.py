@@ -31,7 +31,7 @@ def _mail_config():
     )
 
     cfg = SimpleNamespace(
-        host=st.secrets.get("SMTP_HOST", "smtp.gmail.com"),
+        host=st.secrets.get("SMTP_HOST", "kavurimanikanta4433@gmail.com"),
         port=int(st.secrets.get("SMTP_PORT", 587)),
         user=user,
         password=password.replace(" ", ""),
