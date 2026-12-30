@@ -12,6 +12,38 @@ from email.headerregistry import Address
 from pathlib import Path
 import pandas as pd
 import socket
+import smtplib
+import socket
+
+def test_smtp_connection():
+    host = "smtp.gmail.com"
+
+    for port in (587, 465):
+        try:
+            print(f"Testing port {port}...", flush=True)
+
+            if port == 587:
+                server = smtplib.SMTP(
+                    host, port, timeout=15
+                )
+                server.ehlo()
+                print("SMTP connection successful", flush=True)
+                server.quit()
+
+            else:
+                server = smtplib.SMTP_SSL(
+                    host, port, timeout=15
+                )
+                server.ehlo()
+                print("SMTP SSL connection successful", flush=True)
+                server.quit()
+
+        except Exception as e:
+            print(
+                f"Port {port} failed: "
+                f"{type(e).__name__}: {e}",
+                flush=True
+            )
 
 print("SMTP DNS TEST:", flush=True)
 
