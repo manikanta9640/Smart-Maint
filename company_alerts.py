@@ -1,8 +1,5 @@
 """Run beside db_config.py. No inventory changes or automatic seeding."""
-import argparse
-import os
 import smtplib
-import sqlite3
 import ssl
 import time
 from contextlib import closing
@@ -12,48 +9,6 @@ from email.headerregistry import Address
 from pathlib import Path
 import pandas as pd
 import socket
-import smtplib
-import socket
-
-def test_smtp_connection():
-    host = "smtp.gmail.com"
-
-    for port in (587, 465):
-        try:
-            print(f"Testing port {port}...", flush=True)
-
-            if port == 587:
-                server = smtplib.SMTP(
-                    host, port, timeout=15
-                )
-                server.ehlo()
-                print("SMTP connection successful", flush=True)
-                server.quit()
-
-            else:
-                server = smtplib.SMTP_SSL(
-                    host, port, timeout=15
-                )
-                server.ehlo()
-                print("SMTP SSL connection successful", flush=True)
-                server.quit()
-
-        except Exception as e:
-            print(
-                f"Port {port} failed: "
-                f"{type(e).__name__}: {e}",
-                flush=True
-            )
-
-print("SMTP DNS TEST:", flush=True)
-
-try:
-    print(
-        socket.gethostbyname("smtp.gmail.com"),
-        flush=True
-    )
-except Exception as e:
-    print(f"DNS FAILED: {e}", flush=True)
 
 SQL = """
                 SELECT p.part_id, p.canonical_name, p.stock_on_hand, p.reorder_point,
@@ -98,11 +53,8 @@ def describe(row):
             f"Estimated days left: {value('days_of_supply')} | Forecast date: {value('computed_at')}")
 
 
-def send(cfg, subject, body):
-    import smtplib
-    import ssl
-    from email.message import EmailMessage
 
+def send(cfg, subject, body):
     msg = EmailMessage()
     msg["From"] = cfg.sender
     msg["To"] = cfg.to
@@ -110,40 +62,51 @@ def send(cfg, subject, body):
     msg.set_content(body)
 
     context = ssl.create_default_context()
+    stage = "connecting"
 
     try:
         if cfg.port == 465:
             with smtplib.SMTP_SSL(
                 cfg.host,
-                465,
+                cfg.port,
                 timeout=30,
                 context=context
             ) as server:
+                stage = "logging in"
                 server.login(cfg.user, cfg.password)
+
+                stage = "sending email"
                 server.send_message(msg)
 
         elif cfg.port == 587:
             with smtplib.SMTP(
                 cfg.host,
-                587,
+                cfg.port,
                 timeout=30
             ) as server:
+                stage = "SMTP handshake"
                 server.ehlo()
+
+                stage = "STARTTLS"
                 server.starttls(context=context)
                 server.ehlo()
+
+                stage = "logging in"
                 server.login(cfg.user, cfg.password)
+
+                stage = "sending email"
                 server.send_message(msg)
 
         else:
-            raise ValueError("Invalid SMTP port")
+            raise ValueError("SMTP port must be 465 or 587")
 
     except Exception as exc:
         print(
-            f"SMTP ERROR: {type(exc).__name__}: {exc}",
+            f"SMTP FAILED during {stage}: "
+            f"{type(exc).__name__}: {exc}",
             flush=True
         )
         raise
-
 
 def notify(alerts, state, scope, deliver):
     # Serialize simultaneous checks and save state only after SMTP acceptance.
