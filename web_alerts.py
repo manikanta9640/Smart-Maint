@@ -9,6 +9,7 @@ from company_alerts import SQL, describe, send, stock_alerts
 from db_config import read_sql_df
 
 
+
 def _mail_config():
     email_settings = st.secrets.get("email", {})
 
@@ -30,13 +31,25 @@ def _mail_config():
         or email_settings.get("receiver", "")
     )
 
+    host = (
+        st.secrets.get("SMTP_HOST")
+        or email_settings.get("host")
+        or "smtp.gmail.com"
+    )
+
+    port = int(
+        st.secrets.get("SMTP_PORT")
+        or email_settings.get("port")
+        or 587
+    )
+
     cfg = SimpleNamespace(
-    host="smtp.gmail.com",
-    port=587,
-    user=user.strip(),
-    password=password.replace(" ", "").strip(),
-    sender=user.strip(),
-    to=recipient.strip(),
+        host=str(host).strip(),
+        port=port,
+        user=str(user).strip(),
+        password=str(password).replace(" ", "").strip(),
+        sender=str(user).strip(),
+        to=str(recipient).strip(),
     )
 
     return cfg if cfg.user and cfg.password and cfg.to else None
