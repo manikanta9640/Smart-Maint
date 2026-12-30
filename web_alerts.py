@@ -2,13 +2,10 @@
 """Email stock alerts from the website. Settings come from Streamlit secrets."""
 
 from types import SimpleNamespace
-
 import streamlit as st
 
 from company_alerts import SQL, describe, send, stock_alerts
 from db_config import read_sql_df
-
-
 
 
 def _mail_config():
