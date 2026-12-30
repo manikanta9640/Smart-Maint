@@ -8,12 +8,21 @@ from db_config import read_sql_df, setting
 
 
 def _mail_config():
+
     cfg = SimpleNamespace(
-        host=setting("SMTP_HOST", "smtp.gmail.com"), port=int(setting("SMTP_PORT", "587")),
-        user=setting("SMTP_USER"), password=setting("SMTP_PASSWORD").replace(" ", ""),
-        to=setting("ALERT_TO"),
+
+        host="smtp.gmail.com",
+        port=587,
+
+        user=st.session_state.get("SMTP_USER", ""),
+        password=st.session_state.get("SMTP_PASSWORD", "").replace(" ", ""),
+
+        to=st.session_state.get("ALERT_TO", ""),
+
     )
+
     cfg.sender = cfg.user
+
     return cfg if cfg.user and cfg.password and cfg.to else None
 
 
