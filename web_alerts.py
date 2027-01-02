@@ -418,7 +418,7 @@ def render_alerts(conn, role: str, is_default_scenario: bool = True, username: s
         else '<span class="sm-badge sm-badge-warning">What-If Scenario Active</span>'
     )
     stock_badge = (
-        f'<span class="sm-badge sm-badge-critical">{active_cnt} Active Stock Alert(s)</span>'
+        f'<span class="sm-badge sm-badge-critical"><span class="sm-pulse-dot" style="background:#fff;width:7px;height:7px;"></span>{active_cnt} Active Stock Alert(s)</span>'
         if active_cnt > 0
         else '<span class="sm-badge sm-badge-ok">No Stock Alerts</span>'
     )
@@ -432,15 +432,18 @@ def render_alerts(conn, role: str, is_default_scenario: bool = True, username: s
         unsafe_allow_html=True,
     )
 
+    prefill = st.session_state.pop("sm_alert_prefill", None)
     flash = st.session_state.pop("sm_alert_flash", None)
     expander_label = f"🔔 Alerts Center & Manual Alert Sender  ({active_cnt} stock • {unread_cnt} unread)"
-    with st.expander(expander_label, expanded=(unread_cnt > 0 or flash is not None)):
+    with st.expander(expander_label, expanded=(unread_cnt > 0 or flash is not None or prefill is not None)):
         if flash:
             kind, msg = flash
             if kind == "warning":
                 st.warning(msg)
             else:
                 st.success(msg)
+        if prefill:
+            st.info(f"Pre-filled alert draft for **{prefill.get('subject', '')}**. Review, choose channel & recipient, and click **Send Alert Now**.")
         tab_titles = ["📥 Alert Inbox", "⚠️ Active Stock Alerts"]
         can_send = role in ("admin", "editor")
         if can_send:
@@ -454,12 +457,27 @@ def render_alerts(conn, role: str, is_default_scenario: bool = True, username: s
                 asset_ids = _safe_list(conn, "SELECT asset_id FROM dbo.assets ORDER BY asset_id", "asset_id")
                 usernames = _safe_list(conn, "SELECT username FROM dbo.app_users ORDER BY username", "username")
 
-                # Quick-fill helper from any currently active stock alert
+                # Quick-fill helper from any currently active stock alert or dashboard button
                 default_subject = ""
                 default_message = ""
                 default_severity_idx = 0
                 default_part_idx = 0
+                default_asset_idx = 0
                 picked_idx = 0
+
+                if prefill:
+                    default_subject = str(prefill.get("subject", ""))
+                    default_message = str(prefill.get("message", ""))
+                    sev_val = str(prefill.get("severity", "Warning"))
+                    if sev_val in SEVERITIES:
+                        default_severity_idx = SEVERITIES.index(sev_val)
+                    pf_part = prefill.get("part_id")
+                    if pf_part and str(pf_part) in part_ids:
+                        default_part_idx = part_ids.index(str(pf_part)) + 1
+                    pf_asset = prefill.get("asset_id")
+                    if pf_asset and str(pf_asset) in asset_ids:
+                        default_asset_idx = asset_ids.index(str(pf_asset)) + 1
+                    picked_idx = 9001
 
                 if not active_alerts.empty:
                     options = ["-- Manual (blank) --"] + [
@@ -471,9 +489,10 @@ def render_alerts(conn, role: str, is_default_scenario: bool = True, username: s
                         options,
                         key="sm_alert_quickfill",
                     )
-                    picked_idx = options.index(picked)
-                    if picked_idx > 0:
-                        sel_row = active_alerts.iloc[picked_idx - 1]
+                    stock_pick = options.index(picked)
+                    if stock_pick > 0 and not prefill:
+                        picked_idx = stock_pick
+                        sel_row = active_alerts.iloc[stock_pick - 1]
                         default_subject = f"{sel_row['Alert']}: {sel_row['canonical_name']} ({sel_row['part_id']})"
                         default_message = company_alerts.describe(sel_row)
                         default_severity_idx = 0 if int(sel_row["order"]) <= 1 else 1
@@ -531,7 +550,7 @@ def render_alerts(conn, role: str, is_default_scenario: bool = True, username: s
                     f1, f2, f3 = st.columns(3)
                     severity = f1.selectbox("Severity", SEVERITIES, index=default_severity_idx)
                     part_choice = f2.selectbox("Linked Spare Part (optional)", ["None"] + part_ids, index=default_part_idx)
-                    asset_choice = f3.selectbox("Linked Asset (optional)", ["None"] + asset_ids, index=0)
+                    asset_choice = f3.selectbox("Linked Asset (optional)", ["None"] + asset_ids, index=default_asset_idx)
                     subject = st.text_input("Alert Subject", value=default_subject, placeholder="e.g., Urgent reorder needed for PRT-101")
                     message = st.text_area("Alert Message", value=default_message, height=120, placeholder="Write instructions for the stores or maintenance team...")
                     send_clicked = st.form_submit_button("Send Alert Now", type="primary", width="stretch")

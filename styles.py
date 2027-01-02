@@ -470,6 +470,81 @@ button[kind="primary"]:hover,
 .sm-badge-ok       { background: #059669; color: #ffffff; }
 .sm-badge-muted    { background: #e2e8f0; color: #334155; }
 .sm-badge-channel  { background: #ede9fe; color: #5b21b6; }
+
+/* ===== Interactive Micro-animations & Utility Components ===== */
+@keyframes smPulse {
+    0%   { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.55); }
+    70%  { box-shadow: 0 0 0 8px rgba(220, 38, 38, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+}
+.sm-pulse-dot {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #dc2626;
+    margin-right: 0.45rem;
+    vertical-align: middle;
+    animation: smPulse 1.8s infinite;
+}
+.sm-capacity-wrap {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    padding: 0.75rem 1rem;
+    margin: 0.45rem 0 0.85rem 0;
+    box-shadow: var(--sm-shadow);
+}
+.sm-capacity-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 0.4rem;
+}
+.sm-capacity-track {
+    width: 100%;
+    height: 11px;
+    border-radius: 999px;
+    background: #e2e8f0;
+    overflow: hidden;
+}
+.sm-capacity-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.35s ease;
+}
+.sm-stat-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin: 0.35rem 0 0.75rem 0;
+}
+.sm-stat-chip {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 0.42rem 0.82rem;
+    font-size: 0.84rem;
+    color: #334155;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+.sm-stat-chip b {
+    color: #0f172a;
+}
+[data-testid="stChatMessage"] {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 0.7rem 0.95rem;
+    margin-bottom: 0.45rem;
+    box-shadow: 0 1px 5px rgba(15, 23, 42, 0.04);
+}
+[data-testid="stDataFrame"]:hover {
+    box-shadow: var(--sm-shadow-hover);
+    transition: box-shadow 0.2s ease;
+}
 </style>
 """
 
@@ -1048,6 +1123,92 @@ def style_demand_chart(fig):
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, title_text=""),
         margin=dict(l=20, r=20, t=58, b=30),
         xaxis_tickangle=-25,
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(showgrid=True, gridcolor="#e2e8f0")
+    return fig
+
+
+def render_capacity_bar(used_hrs: float, budget_hrs: float, jobs_fit: int, jobs_deferred: int) -> None:
+    """Render an interactive color-coded technician capacity utilization bar."""
+    pct = 0.0 if budget_hrs <= 0 else min(100.0, (used_hrs / budget_hrs) * 100.0)
+    if pct >= 95:
+        color = "#dc2626"
+    elif pct >= 75:
+        color = "#d97706"
+    else:
+        color = "#059669"
+    st.markdown(
+        f"""
+        <div class="sm-capacity-wrap">
+            <div class="sm-capacity-head">
+                <span>Technician Capacity Used: {used_hrs:.1f} / {budget_hrs:.1f} hrs ({pct:.0f}%)</span>
+                <span>{jobs_fit} scheduled • {jobs_deferred} deferred</span>
+            </div>
+            <div class="sm-capacity-track">
+                <div class="sm-capacity-fill" style="width:{pct:.1f}%; background:{color};"></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_stat_strip(items: list[tuple[str, str]]) -> None:
+    """Render a compact horizontal row of live filtered summary chips."""
+    chips = "".join(
+        f'<span class="sm-stat-chip">{html.escape(k)}: <b>{html.escape(v)}</b></span>'
+        for k, v in items
+    )
+    st.markdown(f'<div class="sm-stat-strip">{chips}</div>', unsafe_allow_html=True)
+
+
+def make_risk_gauge(score: float, title: str = "Failure Risk Score"):
+    """Build a Plotly gauge indicator for an asset failure risk score (0–100)."""
+    import plotly.graph_objects as go
+
+    val = float(score)
+    bar_color = "#dc2626" if val >= 70 else "#d97706" if val >= 45 else "#059669"
+    fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=val,
+            number={"suffix": "", "font": {"size": 30, "color": "#0f172a"}},
+            title={"text": title, "font": {"size": 14, "color": "#334155"}},
+            gauge={
+                "axis": {"range": [0, 100], "tickwidth": 1, "tickcolor": "#64748b"},
+                "bar": {"color": bar_color, "thickness": 0.28},
+                "bgcolor": "#ffffff",
+                "borderwidth": 1,
+                "bordercolor": "#cbd5e1",
+                "steps": [
+                    {"range": [0, 45], "color": "#dcfce7"},
+                    {"range": [45, 70], "color": "#fef3c7"},
+                    {"range": [70, 100], "color": "#fee2e2"},
+                ],
+                "threshold": {"line": {"color": "#0f172a", "width": 3}, "thickness": 0.78, "value": val},
+            },
+        )
+    )
+    fig.update_layout(
+        paper_bgcolor="#ffffff",
+        height=205,
+        margin=dict(l=22, r=22, t=38, b=10),
+    )
+    return fig
+
+
+def style_generic_chart(fig):
+    """Apply consistent light executive styling to supplementary Plotly charts."""
+    fig.update_layout(
+        template="plotly_white",
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#f8fafc",
+        font=dict(color="#0f172a", size=12),
+        title=dict(font=dict(size=15, color="#0f172a")),
+        hovermode="closest",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, title_text=""),
+        margin=dict(l=20, r=20, t=54, b=26),
     )
     fig.update_xaxes(showgrid=False)
     fig.update_yaxes(showgrid=True, gridcolor="#e2e8f0")
