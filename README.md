@@ -33,6 +33,8 @@ Visitors sign up as viewers. The admin can make them editors.
 | Explainable recommendations (criticality, availability, risk) | tab 1 and 2 |
 | Natural language planning support | `nl_assistant.py`, tab 3 |
 | Duplicate name cleaning, activity grouping, synthetic data | `seed_and_preprocess.py`, tab 4 |
-| Manual data entry, logins, email alerts (extras) | `data_entry.py`, `auth.py`, `company_alerts.py` |
+| Attribute-level UI, table & chart styling | `styles.py` |
+| Manual in-website & email alerts, alert inbox | `web_alerts.py` |
+| Manual data entry, logins, CLI email alerts (extras) | `data_entry.py`, `auth.py`, `company_alerts.py` |
 
 The risk scores and forecasts are rule-based formulas, not a trained machine learning model.

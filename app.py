@@ -1,11 +1,10 @@
-"""Interactive Streamlit Dashboard for SmartMaint (Microsoft SQL Server)."""
+"""Interactive Streamlit Dashboard for SmartMaint (Microsoft SQL Server / PostgreSQL / SQLite)."""
 
 from __future__ import annotations
 
 import json
 import threading
 
-import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -15,6 +14,17 @@ from db_config import get_connection, read_sql_df
 from nl_assistant import answer_planning_question
 from planner_engine import run_planner_pipeline
 from seed_and_preprocess import seed_smartmaint_database
+from styles import (
+    inject_custom_styles,
+    render_hero_header,
+    style_activity_groups_table,
+    style_aliases_table,
+    style_demand_chart,
+    style_explorer_table,
+    style_forecasts_table,
+    style_health_chart,
+    style_priorities_table,
+)
 from web_alerts import render_alerts
 
 st.set_page_config(
@@ -22,6 +32,7 @@ st.set_page_config(
     page_icon="⚙️",
     layout="wide",
 )
+inject_custom_styles()
 
 ALLOWED_TABLES = [
     "assets",
@@ -44,8 +55,11 @@ def planner_lock():
     return threading.Lock()
 
 
-st.title("AI-Based Spare Parts Demand & Maintenance Prioritization Planner")
-st.caption("Forecasts, shortage alerts and maintenance priorities for maintenance and stores teams.")
+render_hero_header(
+    "⚙️ AI-Based Spare Parts Demand & Maintenance Prioritization Planner",
+    "Forecasts, shortage alerts and maintenance priorities for maintenance and stores teams.",
+    pills=["Predictive Risk Scoring", "Demand Forecasting", "In-App & Email Alerts", "NL Planning Assistant"],
+)
 
 with st.sidebar:
     st.header("Scenario & Simulation Controls")
@@ -83,7 +97,13 @@ try:
     with planner_lock():
         run_planner_pipeline(conn, horizon_days=horizon_days, demand_multiplier=demand_mult,
                              lead_time_multiplier=lead_time_mult)
-        render_alerts(conn, user["role"], (horizon_days, demand_mult, lead_time_mult) == (30, 1.0, 1.0))
+
+    render_alerts(
+        conn,
+        user["role"],
+        (horizon_days, demand_mult, lead_time_mult) == (30, 1.0, 1.0),
+        username=user["name"],
+    )
 
     priorities_df = read_sql_df(
         """
@@ -143,15 +163,14 @@ try:
         display_prio = priorities_df.copy()
         display_prio["fits_budget"] = in_budget
 
+        prio_cols = [
+            "priority_rank", "asset_id", "asset_name", "production_line",
+            "criticality_tier", "failure_risk_score", "priority_score",
+            "estimated_hours_required", "parts_readiness_status", "fits_budget",
+            "recommended_action",
+        ]
         st.dataframe(
-            display_prio[
-                [
-                    "priority_rank", "asset_id", "asset_name", "production_line",
-                    "criticality_tier", "failure_risk_score", "priority_score",
-                    "estimated_hours_required", "parts_readiness_status", "fits_budget",
-                    "recommended_action",
-                ]
-            ],
+            style_priorities_table(display_prio[prio_cols]),
             width="stretch",
             hide_index=True,
         )
@@ -176,9 +195,8 @@ try:
                 yaxis=dict(title="Vibration (mm/s)"),
                 yaxis2=dict(title="Temp (°C)", overlaying="y", side="right"),
                 height=340,
-                margin=dict(l=20, r=20, t=40, b=20),
             )
-            st.plotly_chart(fig, width="stretch")
+            st.plotly_chart(style_health_chart(fig), width="stretch")
 
         with col_right:
             sel_row = priorities_df[priorities_df["asset_id"] == selected_asset].iloc[0]
@@ -196,20 +214,19 @@ try:
             title="Current Stock vs. Predicted Demand (Next Horizon)",
             labels={"value": "Units", "canonical_name": "Spare Part", "variable": "Metric"},
         )
-        fig_demand.update_layout(height=360, xaxis_tickangle=-30)
-        st.plotly_chart(fig_demand, width="stretch")
+        fig_demand.update_layout(height=360)
+        st.plotly_chart(style_demand_chart(fig_demand), width="stretch")
 
+        forecast_cols = [
+            "part_id", "canonical_name", "abc_class", "ved_class",
+            "stock_on_hand", "open_po_qty", "scheduled_demand_qty",
+            "predicted_unscheduled_qty", "total_predicted_demand",
+            "effective_lead_time_days", "days_of_supply",
+            "shortage_alert_level", "reorder_urgency", "recommended_reorder_qty",
+            "explanation_text",
+        ]
         st.dataframe(
-            forecasts_df[
-                [
-                    "part_id", "canonical_name", "abc_class", "ved_class",
-                    "stock_on_hand", "open_po_qty", "scheduled_demand_qty",
-                    "predicted_unscheduled_qty", "total_predicted_demand",
-                    "effective_lead_time_days", "days_of_supply",
-                    "shortage_alert_level", "reorder_urgency", "recommended_reorder_qty",
-                    "explanation_text",
-                ]
-            ],
+            style_forecasts_table(forecasts_df[forecast_cols]),
             width="stretch",
             hide_index=True,
         )
@@ -239,7 +256,8 @@ try:
         )
         if user_query:
             response_md = answer_planning_question(user_query, conn=conn)
-            st.markdown(response_md)
+            with st.container(border=True):
+                st.markdown(response_md)
 
     with tab4:
         st.subheader("Preprocessed Data & SmartMaint Database Explorer")
@@ -256,7 +274,7 @@ try:
                 """,
                 conn,
             )
-            st.dataframe(aliases, width="stretch", hide_index=True)
+            st.dataframe(style_aliases_table(aliases), width="stretch", hide_index=True)
 
         with c_b:
             st.markdown("**Grouped Maintenance Activities (`dbo.work_orders`)**")
@@ -270,11 +288,11 @@ try:
                 """,
                 conn,
             )
-            st.dataframe(groups, width="stretch", hide_index=True)
+            st.dataframe(style_activity_groups_table(groups), width="stretch", hide_index=True)
 
         table_choice = st.selectbox("Browse Any SmartMaint Table", ALLOWED_TABLES)
         if table_choice in ALLOWED_TABLES:
             preview_df = read_sql_df(f"SELECT TOP 100 * FROM dbo.{table_choice}", conn)
-            st.dataframe(preview_df, width="stretch", hide_index=True)
+            st.dataframe(style_explorer_table(preview_df), width="stretch", hide_index=True)
 finally:
     conn.close()

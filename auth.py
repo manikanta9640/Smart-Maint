@@ -2,6 +2,7 @@
 import getpass, hashlib, hmac, os, time
 import streamlit as st
 from db_config import get_connection, setting
+from styles import render_auth_header, render_user_badge
 
 ROLES = ("admin", "editor", "viewer")
 
@@ -33,11 +34,12 @@ def require_login(conn):
         admin, secret = setting("ADMIN_USERNAME"), setting("ADMIN_PASSWORD")
         if admin and secret and not _find(conn, admin):
             _create(conn, admin, secret, "admin")
+        render_auth_header()
         login_tab, signup_tab = st.tabs(["Log in", "Sign up"])
         with login_tab, st.form("login"):
             name = st.text_input("Username").strip()
             pwd = st.text_input("Password", type="password")
-            if st.form_submit_button("Log in"):
+            if st.form_submit_button("Log in", type="primary"):
                 row = _find(conn, name)
                 if row and hmac.compare_digest(_hash(pwd, bytes.fromhex(row[0])).hex(), row[1]):
                     st.session_state["user"] = {"name": name, "role": row[2]}
@@ -48,7 +50,7 @@ def require_login(conn):
             new_name = st.text_input("Choose a username").strip()
             new_pwd = st.text_input("Choose a password", type="password")
             again = st.text_input("Type the password again", type="password")
-            if st.form_submit_button("Create account"):
+            if st.form_submit_button("Create account", type="primary"):
                 # New sign-ups can only view; never let the visitor pick a role
                 error = "Passwords do not match." if new_pwd != again else _create(conn, new_name, new_pwd, "viewer")
                 if error:
@@ -57,8 +59,8 @@ def require_login(conn):
                     st.success("Account created. Now use the Log in tab.")
         st.stop()
     user = st.session_state["user"]
-    st.sidebar.write(f"Signed in: **{user['name']}** ({user['role']})")
-    if st.sidebar.button("Log out"):
+    render_user_badge(user["name"], user["role"])
+    if st.sidebar.button("Log out", width="stretch"):
         st.session_state.clear()
         st.rerun()
     if user["role"] == "admin":

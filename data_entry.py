@@ -4,6 +4,7 @@ from datetime import date, datetime
 import pandas as pd
 import streamlit as st
 from seed_and_preprocess import classify_activity_group
+from styles import style_csv_preview
 
 # (column, type) ; a list type is a dropdown ; "ref:table.column" picks an existing ID
 FORMS = {
@@ -162,7 +163,7 @@ def render_csv(conn):
     if data.empty or len(data) > MAX_ROWS:
         st.error(f"The file needs between 1 and {MAX_ROWS} data rows.")
         return
-    st.dataframe(data.head(10), hide_index=True)
+    st.dataframe(style_csv_preview(data.head(10)), width="stretch", hide_index=True)
     st.caption(f"{len(data)} rows. Rows that already exist are overwritten.")
     if st.button("Import", type="primary"):
         rows, errors = parse_csv(conn, fields, data)
@@ -177,6 +178,7 @@ def render_csv(conn):
 
 
 def render_entry(conn):
+    st.markdown('<span class="sm-section-badge">Data Management</span>', unsafe_allow_html=True)
     st.subheader("Enter data")
     if st.radio("How?", ["Upload CSV files", "Type into a form"], horizontal=True) == "Upload CSV files":
         st.caption("Upload in the order of the list: assets and spare parts first.")

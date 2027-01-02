@@ -1,7 +1,7 @@
-streamlit>=1.50
-pandas>=2.2
-numpy>=1.26
-plotly>=5.22
-scikit-learn>=1.4
-psycopg2-binary>=2.9
-pyodbc>=5.1
+streamlit
+pandas
+plotly
+numpy
+scikit-learn
+psycopg2-binary
+pyodbc
