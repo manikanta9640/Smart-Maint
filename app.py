@@ -4,19 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-import smtplib
 
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from company_alerts import (
-    SQL as ALERT_SQL,
-    build_smtp_config,
-    format_alert_email,
-    send as send_alert_email,
-    stock_alerts,
-)
 from db_config import get_connection, read_sql_df
 from nl_assistant import answer_planning_question
 from planner_engine import run_planner_pipeline
@@ -160,12 +152,11 @@ try:
     c3.metric("Recommended Reorder Spend", f"${reorder_spend:,.0f}", "targeted urgent & routine")
     c4.metric("Carrying Cost Avoided", f"${holding_saved:,.0f}/yr", "via Hold recommendations")
 
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4 = st.tabs([
         "1. Maintenance Priorities",
         "2. Spare Parts Demand & Reorders",
         "3. Natural Language Assistant",
         "4. Data Preprocessing & SQL Server Explorer",
-        "5. Send Alerts",
     ])
 
     with tab1:
@@ -315,213 +306,5 @@ try:
         if table_choice in ALLOWED_TABLES:
             preview_df = read_sql_df(f"SELECT TOP 100 * FROM dbo.{table_choice}", conn)
             st.dataframe(preview_df, use_container_width=True, hide_index=True)
-
-    with tab5:
-        st.subheader("Send Manual Email Alerts")
-        st.caption(
-            "Review live inventory alerts, select the parts to notify, configure SMTP details, "
-            "and send emails manually. Credentials are never saved to disk or the database."
-        )
-
-        alert_mode = st.radio(
-            "Alert Type",
-            ["Stock Alerts", "Custom Message", "Test Email"],
-            horizontal=True,
-        )
-
-        selected_alerts = pd.DataFrame()
-        email_subject = ""
-        email_body = ""
-        can_send = True
-
-        if alert_mode == "Stock Alerts":
-            alert_days = st.slider(
-                "Include parts running low within (days)",
-                min_value=1,
-                max_value=60,
-                value=7,
-                key="manual_alert_days",
-            )
-            raw_alert_data = read_sql_df(ALERT_SQL, conn)
-            alerts_df = stock_alerts(raw_alert_data, alert_days) if not raw_alert_data.empty else pd.DataFrame()
-
-            if alerts_df.empty:
-                st.success(f"No active stock alerts for the next {alert_days} days.")
-                can_send = False
-            else:
-                urgent_cnt = int((alerts_df["order"] <= 1).sum())
-                a1, a2 = st.columns(2)
-                a1.metric("Active Stock Alerts", len(alerts_df))
-                a2.metric("Out of Stock / Below Safety", urgent_cnt)
-
-                editor_cols = [
-                    "part_id",
-                    "canonical_name",
-                    "Alert",
-                    "stock_on_hand",
-                    "reorder_point",
-                    "safety_stock",
-                    "open_po_qty",
-                    "days_of_supply",
-                    "shortage_alert_level",
-                    "recommended_reorder_qty",
-                ]
-                editor_df = alerts_df[editor_cols].copy()
-                editor_df.insert(0, "Send", True)
-
-                st.markdown("**Select parts to include in the alert email:**")
-                edited_alerts = st.data_editor(
-                    editor_df,
-                    use_container_width=True,
-                    hide_index=True,
-                    disabled=editor_cols,
-                    column_config={
-                        "Send": st.column_config.CheckboxColumn("Send", default=True),
-                    },
-                    key=f"manual_alerts_editor_{alert_days}",
-                )
-                chosen_ids = edited_alerts.loc[
-                    edited_alerts["Send"].fillna(False).astype(bool), "part_id"
-                ].tolist()
-                selected_alerts = alerts_df[alerts_df["part_id"].isin(chosen_ids)]
-
-                if selected_alerts.empty:
-                    st.warning("Select at least one part above to send a stock alert email.")
-                    can_send = False
-                else:
-                    custom_note = st.text_area(
-                        "Optional note to include at the top of the email",
-                        placeholder="e.g., Please review urgent bearing orders before today's shift handover.",
-                        key="manual_alert_note",
-                    )
-                    default_subject, email_body = format_alert_email(selected_alerts, custom_note)
-                    email_subject = st.text_input(
-                        "Email Subject",
-                        value=default_subject,
-                        key=f"manual_alert_subject_{len(selected_alerts)}_{alert_days}",
-                    )
-                    with st.expander("Preview Email Message", expanded=True):
-                        st.markdown(f"**Subject:** {email_subject}")
-                        st.text(email_body)
-
-        elif alert_mode == "Custom Message":
-            email_subject = st.text_input(
-                "Email Subject",
-                placeholder="e.g., SmartMaint | Urgent maintenance alert for AST-CNC-01",
-                key="custom_alert_subject",
-            )
-            email_body = st.text_area(
-                "Alert Message",
-                height=180,
-                placeholder="Write the alert details to send to the maintenance team...",
-                key="custom_alert_body",
-            )
-            if not email_subject.strip() or not email_body.strip():
-                can_send = False
-
-        else:
-            email_subject = "SmartMaint email test"
-            email_body = "Test only. No inventory information is included."
-            st.info(f"**Subject:** {email_subject}\n\n{email_body}")
-
-        env_smtp_host = os.getenv("SMARTMAINT_SMTP_HOST", "").strip()
-        env_smtp_port_raw = os.getenv("SMARTMAINT_SMTP_PORT", "587").strip()
-        env_smtp_port = 465 if env_smtp_port_raw == "465" else 587
-        env_sender = os.getenv("SMARTMAINT_EMAIL_FROM", "").strip()
-        env_recipient = os.getenv("SMARTMAINT_EMAIL_TO", "").strip()
-        env_smtp_user = os.getenv("SMARTMAINT_SMTP_USER", "").strip()
-        env_smtp_pwd = os.getenv("SMARTMAINT_SMTP_PASSWORD", "")
-
-        has_smtp_defaults = all([env_smtp_host, env_sender, env_smtp_pwd])
-
-        st.markdown("**Recipient & SMTP Configuration**")
-        recipient_input = st.text_input(
-            "Recipient Email(s)",
-            value=env_recipient,
-            placeholder="maintenance@company.com, buyer@company.com",
-            help="Separate multiple email addresses with commas or semicolons.",
-            key="alert_recipient_emails",
-        )
-
-        with st.expander("SMTP Email Settings", expanded=not has_smtp_defaults):
-            sc1, sc2 = st.columns(2)
-            with sc1:
-                sender_input = st.text_input(
-                    "Sender Email",
-                    value=env_sender,
-                    placeholder="alerts@company.com",
-                    key="alert_sender_email",
-                )
-                smtp_host = st.text_input(
-                    "SMTP Hostname",
-                    value=env_smtp_host,
-                    placeholder="smtp.gmail.com or smtp.office365.com",
-                    key="alert_smtp_host",
-                )
-                smtp_port = st.selectbox(
-                    "SMTP Port",
-                    options=[587, 465],
-                    index=1 if env_smtp_port == 465 else 0,
-                    format_func=lambda p: "587 (STARTTLS)" if p == 587 else "465 (SSL)",
-                    key="alert_smtp_port",
-                )
-            with sc2:
-                smtp_user = st.text_input(
-                    "SMTP Username (leave blank to use sender email)",
-                    value=env_smtp_user,
-                    key="alert_smtp_user",
-                )
-                smtp_pwd = st.text_input(
-                    "SMTP Password / App Password",
-                    type="password",
-                    value=env_smtp_pwd,
-                    key="alert_smtp_password",
-                )
-
-        send_clicked = st.button(
-            "Send Alert Email",
-            type="primary",
-            disabled=not can_send,
-            key="send_manual_alert_btn",
-        )
-
-        if send_clicked:
-            try:
-                cfg = build_smtp_config(
-                    sender=sender_input,
-                    to=recipient_input,
-                    host=smtp_host,
-                    port=smtp_port,
-                    user=smtp_user,
-                    password=smtp_pwd,
-                )
-                with st.spinner(f"Sending email to {len(cfg.recipients)} recipient(s)..."):
-                    send_alert_email(cfg, email_subject, email_body)
-                item_count = len(selected_alerts) if alert_mode == "Stock Alerts" else 0
-                st.success(f"Alert email accepted by `{cfg.host}` for: {', '.join(cfg.recipients)}")
-                history = st.session_state.setdefault("manual_alert_history", [])
-                history.insert(
-                    0,
-                    {
-                        "sent_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "type": alert_mode,
-                        "recipients": ", ".join(cfg.recipients),
-                        "parts_included": item_count,
-                        "subject": email_subject.strip(),
-                    },
-                )
-            except ValueError as exc:
-                st.error(str(exc))
-            except smtplib.SMTPAuthenticationError:
-                st.error("SMTP login rejected. Check the sender account, username, and app password.")
-            except smtplib.SMTPException as exc:
-                st.error(f"SMTP error: {type(exc).__name__}: {exc}")
-            except OSError as exc:
-                st.error(f"Could not connect to SMTP server `{smtp_host}:{smtp_port}`: {exc}")
-
-        history = st.session_state.get("manual_alert_history", [])
-        if history:
-            st.markdown("**Sent in This Session**")
-            st.dataframe(pd.DataFrame(history), use_container_width=True, hide_index=True)
 finally:
     conn.close()
