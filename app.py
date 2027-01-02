@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
+import threading
 
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from auth import require_login
+from data_entry import render_entry
 from db_config import get_connection, read_sql_df
 from nl_assistant import answer_planning_question
 from planner_engine import run_planner_pipeline
 from seed_and_preprocess import seed_smartmaint_database
+from web_alerts import render_alerts
 
 st.set_page_config(
     page_title="SmartMaint AI Spare Parts & Maintenance Planner",
@@ -35,86 +38,52 @@ ALLOWED_TABLES = [
     "demand_forecasts_and_alerts",
 ]
 
+@st.cache_resource
+def planner_lock():
+    """Stops two visitors rewriting the plan tables at the same moment."""
+    return threading.Lock()
+
+
 st.title("AI-Based Spare Parts Demand & Maintenance Prioritization Planner")
-st.caption("Connected to Azure SQL / Microsoft SQL Server (`SmartMaint`) via pyodbc.")
+st.caption("Forecasts, shortage alerts and maintenance priorities for maintenance and stores teams.")
 
 with st.sidebar:
-    st.header("SQL Server Connection")
-    srv = st.text_input("Server", value=os.getenv("SMARTMAINT_SERVER", r"localhost"))
-    db_name = st.text_input("Database", value=os.getenv("SMARTMAINT_DB", "SmartMaint"))
-    env_trusted = os.getenv("SMARTMAINT_TRUSTED", "").strip().lower()
-    default_sql_login = (
-        env_trusted in ("0", "false", "no")
-        if env_trusted
-        else bool(os.getenv("SMARTMAINT_USER", "").strip())
-    )
-    auth_mode = st.radio(
-        "Authentication",
-        ["Windows Auth", "SQL Server Login"],
-        index=1 if default_sql_login else 0,
-        horizontal=True,
-    )
-    sql_user = ""
-    sql_pwd = ""
-    use_trusted = auth_mode == "Windows Auth"
-    if not use_trusted:
-        sql_user = st.text_input("Username", value=os.getenv("SMARTMAINT_USER", "sa"))
-        sql_pwd = st.text_input("Password", type="password", value=os.getenv("SMARTMAINT_PASSWORD", ""))
-
-    st.divider()
     st.header("Scenario & Simulation Controls")
     horizon_days = st.slider("Forecast Horizon (Days)", min_value=14, max_value=60, value=30, step=7)
     demand_mult = st.slider("Production Demand Multiplier", min_value=0.7, max_value=1.6, value=1.0, step=0.1)
     lead_time_mult = st.slider("Supplier Delay Multiplier", min_value=0.8, max_value=2.0, value=1.0, step=0.1)
 
-    recalc_clicked = st.button("Recalculate AI Plan", type="primary", use_container_width=True)
-    reseed_clicked = st.button("Seed / Reset SmartMaint Data", use_container_width=True)
+    recalc_clicked = st.button("Recalculate AI Plan", type="primary", width="stretch")
+    confirm = st.checkbox("Yes, erase all data and load sample data")
+    reseed_clicked = st.button("Load sample data (admin)", disabled=not confirm, width="stretch")
 
 try:
-    conn = get_connection(
-        server=srv,
-        database=db_name,
-        username=sql_user,
-        password=sql_pwd,
-        trusted_connection=use_trusted,
-    )
+    conn = get_connection()
 except Exception as exc:
-    st.error(
-        f"Could not connect to SQL Server `{srv}` / database `{db_name}`.\n\n"
-        f"**Error:** `{exc}`\n\n"
-        "Tip: Use `SmartMaint,1433` (Docker network), `<server>.database.windows.net,1433` (Azure SQL), or `localhost`."
-    )
+    print(f"Database connection failed: {exc}")
+    st.error("Could not connect to the database. Please contact the administrator.")
     st.stop()
 
 try:
-    if reseed_clicked:
-        seed_smartmaint_database(conn)
-        run_planner_pipeline(
-            conn,
-            horizon_days=horizon_days,
-            demand_multiplier=demand_mult,
-            lead_time_multiplier=lead_time_mult,
-        )
-        st.sidebar.success("SmartMaint seeded and AI plan computed.")
-    elif recalc_clicked:
-        run_planner_pipeline(
-            conn,
-            horizon_days=horizon_days,
-            demand_multiplier=demand_mult,
-            lead_time_multiplier=lead_time_mult,
-        )
-        st.sidebar.success("AI plan recalculated and saved to SQL Server.")
+    user = require_login(conn)
+    page = st.sidebar.radio("Page", ["Dashboard", "Enter data"] if user["role"] != "viewer" else ["Dashboard"])
+    if page == "Enter data":
+        render_entry(conn)
+        st.stop()
 
-    # Auto-seed if tables are empty on first run
-    asset_cnt_df = read_sql_df("SELECT COUNT(*) AS cnt FROM dbo.assets", conn)
-    prio_cnt_df = read_sql_df("SELECT COUNT(*) AS cnt FROM dbo.maintenance_priorities", conn)
-    if int(asset_cnt_df.iloc[0]["cnt"]) == 0:
-        with st.spinner("Tables are empty — seeding SmartMaint with initial synthetic data..."):
-            seed_smartmaint_database(conn)
-            run_planner_pipeline(conn)
-    elif int(prio_cnt_df.iloc[0]["cnt"]) == 0:
-        with st.spinner("Computing initial AI priorities and forecasts..."):
-            run_planner_pipeline(conn)
+    def count(table):
+        return int(read_sql_df(f"SELECT COUNT(*) AS cnt FROM dbo.{table}", conn).iloc[0]["cnt"])
+
+    if reseed_clicked and user["role"] == "admin":
+        seed_smartmaint_database(conn)
+    if not count("assets") or not count("spare_parts"):
+        st.info("No data yet. Open 'Enter data' and add at least one asset and one spare part.")
+        st.stop()
+    # Always recompute so newly entered data shows up
+    with planner_lock():
+        run_planner_pipeline(conn, horizon_days=horizon_days, demand_multiplier=demand_mult,
+                             lead_time_multiplier=lead_time_mult)
+        render_alerts(conn, user["role"], (horizon_days, demand_mult, lead_time_mult) == (30, 1.0, 1.0))
 
     priorities_df = read_sql_df(
         """
@@ -147,7 +116,7 @@ try:
     holding_saved = float(forecasts_df["estimated_holding_cost_saved"].sum())
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("High-Risk Assets (>=50%)", high_risk_cnt, f"of {len(priorities_df)} monitored")
+    c1.metric("High-Risk Assets (score 50+)", high_risk_cnt, f"of {len(priorities_df)} monitored")
     c2.metric("Shortage Alerts (Crit/Warn)", critical_shortages, "parts needing action")
     c3.metric("Recommended Reorder Spend", f"${reorder_spend:,.0f}", "targeted urgent & routine")
     c4.metric("Carrying Cost Avoided", f"${holding_saved:,.0f}/yr", "via Hold recommendations")
@@ -156,7 +125,7 @@ try:
         "1. Maintenance Priorities",
         "2. Spare Parts Demand & Reorders",
         "3. Natural Language Assistant",
-        "4. Data Preprocessing & SQL Server Explorer",
+        "4. Data Preprocessing & Explorer",
     ])
 
     with tab1:
@@ -183,7 +152,7 @@ try:
                     "recommended_action",
                 ]
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -209,7 +178,7 @@ try:
                 height=340,
                 margin=dict(l=20, r=20, t=40, b=20),
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
         with col_right:
             sel_row = priorities_df[priorities_df["asset_id"] == selected_asset].iloc[0]
@@ -228,7 +197,7 @@ try:
             labels={"value": "Units", "canonical_name": "Spare Part", "variable": "Metric"},
         )
         fig_demand.update_layout(height=360, xaxis_tickangle=-30)
-        st.plotly_chart(fig_demand, use_container_width=True)
+        st.plotly_chart(fig_demand, width="stretch")
 
         st.dataframe(
             forecasts_df[
@@ -241,7 +210,7 @@ try:
                     "explanation_text",
                 ]
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -256,10 +225,11 @@ try:
             "What if supplier lead times increase by 40%?",
             "Which parts are overstocked or on hold?",
             "Show cleaned duplicate part names",
+            "What can we postpone?",
         ]
         cols = st.columns(3)
         for i, sq in enumerate(sample_qs):
-            if cols[i % 3].button(sq, use_container_width=True):
+            if cols[i % 3].button(sq, width="stretch"):
                 st.session_state["nl_query"] = sq
 
         user_query = st.text_input(
@@ -272,7 +242,7 @@ try:
             st.markdown(response_md)
 
     with tab4:
-        st.subheader("Preprocessed Data & SmartMaint SQL Server Explorer")
+        st.subheader("Preprocessed Data & SmartMaint Database Explorer")
         c_a, c_b = st.columns(2)
         with c_a:
             st.markdown("**Cleaned Duplicate Item Names (`dbo.part_aliases`)**")
@@ -286,25 +256,25 @@ try:
                 """,
                 conn,
             )
-            st.dataframe(aliases, use_container_width=True, hide_index=True)
+            st.dataframe(aliases, width="stretch", hide_index=True)
 
         with c_b:
             st.markdown("**Grouped Maintenance Activities (`dbo.work_orders`)**")
             groups = read_sql_df(
                 """
                 SELECT activity_group, maintenance_type, COUNT(*) AS work_orders,
-                       ROUND(AVG(downtime_hours), 1) AS avg_downtime_hrs
+                       ROUND(CAST(AVG(downtime_hours) AS NUMERIC), 1) AS avg_downtime_hrs
                 FROM dbo.work_orders
                 GROUP BY activity_group, maintenance_type
                 ORDER BY work_orders DESC
                 """,
                 conn,
             )
-            st.dataframe(groups, use_container_width=True, hide_index=True)
+            st.dataframe(groups, width="stretch", hide_index=True)
 
         table_choice = st.selectbox("Browse Any SmartMaint Table", ALLOWED_TABLES)
         if table_choice in ALLOWED_TABLES:
             preview_df = read_sql_df(f"SELECT TOP 100 * FROM dbo.{table_choice}", conn)
-            st.dataframe(preview_df, use_container_width=True, hide_index=True)
+            st.dataframe(preview_df, width="stretch", hide_index=True)
 finally:
     conn.close()
