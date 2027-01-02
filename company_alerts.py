@@ -56,18 +56,27 @@ def describe(row):
 
 
 def send(cfg, subject, body):
+    host = cfg.host.strip()
+    sender = cfg.sender.strip()
+    to_addr = cfg.to.strip()
+    user = (cfg.user or sender).strip()
+    password = "".join(str(cfg.password).split())
+    clean_subject = " ".join(str(subject).splitlines()).strip()
+
     msg = EmailMessage()
-    msg['From'], msg['To'], msg['Subject'] = cfg.sender, cfg.to, subject
+    msg['From'], msg['To'], msg['Subject'] = sender, to_addr, clean_subject
     msg.set_content(body)
     ctx = ssl.create_default_context()
     if cfg.port == 465:
-        client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=25, context=ctx)
+        client = smtplib.SMTP_SSL(host, cfg.port, timeout=30, context=ctx)
     else:
-        client = smtplib.SMTP(cfg.host, cfg.port, timeout=25)
+        client = smtplib.SMTP(host, cfg.port, timeout=30)
     with client:
+        client.ehlo()
         if cfg.port != 465:
             client.starttls(context=ctx)
-        client.login(cfg.user, cfg.password)
+            client.ehlo()
+        client.login(user, password)
         client.send_message(msg)
 
 

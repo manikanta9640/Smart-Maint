@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import smtplib
 from datetime import datetime
 from email.headerregistry import Address
 from types import SimpleNamespace
@@ -205,6 +206,17 @@ def _validate_email(addr: str) -> bool:
         return False
 
 
+def _clean_smtp_host(host: str) -> str:
+    h = (host or "").strip()
+    for prefix in ("smtps://", "smtp://", "https://", "http://"):
+        if h.lower().startswith(prefix):
+            h = h[len(prefix):]
+    h = h.split("/")[0].strip()
+    if ":" in h:
+        h = h.rsplit(":", 1)[0].strip()
+    return h
+
+
 def _send_email_alert(
     *,
     to_email: str,
@@ -216,28 +228,55 @@ def _send_email_alert(
     smtp_user: str,
     smtp_password: str,
 ) -> tuple[bool, str]:
-    recipients = [e.strip() for e in to_email.split(",") if e.strip()]
+    normalized_to = (to_email or "").replace(";", ",")
+    recipients = [e.strip() for e in normalized_to.split(",") if e.strip()]
     if not recipients or not all(_validate_email(r) for r in recipients):
         return False, "Enter valid recipient email address(es), comma-separated."
-    if not _validate_email(smtp_sender):
+    sender = (smtp_sender or "").strip()
+    if not _validate_email(sender):
         return False, "Enter a valid sender email address."
-    if not smtp_host or smtp_port not in (465, 587):
-        return False, "Provide an SMTP hostname and port 587 (STARTTLS) or 465 (SSL)."
-    if not smtp_password:
-        return False, "Provide an SMTP password / app password in SMTP settings or environment secrets."
-    cfg = SimpleNamespace(
-        sender=smtp_sender.strip(),
-        to=", ".join(recipients),
-        host=smtp_host.strip(),
-        port=int(smtp_port),
-        user=(smtp_user or smtp_sender).strip(),
-        password=smtp_password.replace(" ", ""),
+    host = _clean_smtp_host(smtp_host)
+    if not host or smtp_port not in (465, 587):
+        return False, "Provide an SMTP hostname (e.g. smtp.gmail.com) and port 587 (STARTTLS) or 465 (SSL)."
+    password = "".join((smtp_password or "").split())
+    if not password:
+        return False, "Provide an SMTP password / app password in SMTP settings or Streamlit Secrets."
+
+    ports_to_try = [int(smtp_port), 465 if int(smtp_port) == 587 else 587]
+    last_exc: Exception | None = None
+    for port in ports_to_try:
+        cfg = SimpleNamespace(
+            sender=sender,
+            to=", ".join(recipients),
+            host=host,
+            port=port,
+            user=(smtp_user or sender).strip(),
+            password=password,
+        )
+        try:
+            company_alerts.send(cfg, subject, body)
+            note = f" (via port {port})" if port != int(smtp_port) else ""
+            return True, f"Emailed to {', '.join(recipients)}{note}"
+        except smtplib.SMTPAuthenticationError as exc:
+            return (
+                False,
+                "SMTP login rejected. Use a 16-character App Password (not your normal login password) "
+                "and make sure SMTP_USER matches your account email. "
+                f"({type(exc).__name__}: {exc})",
+            )
+        except (smtplib.SMTPServerDisconnected, OSError, TimeoutError) as exc:
+            last_exc = exc
+            continue
+        except Exception as exc:
+            return False, f"Email failed ({type(exc).__name__}): {exc}"
+
+    return (
+        False,
+        f"Email failed ({type(last_exc).__name__}): {last_exc}. Tried ports {ports_to_try[0]} and {ports_to_try[1]} on '{host}'. "
+        "Common fixes: (1) use 'smtp.gmail.com' with a 16-char Gmail App Password (2-Step Verification ON), "
+        "(2) ensure SMTP_SENDER matches SMTP_USER, (3) Microsoft/Outlook accounts often block basic SMTP auth — "
+        "try Gmail or a transactional relay (Brevo/SendGrid/Resend), or (4) use In-App channel.",
     )
-    try:
-        company_alerts.send(cfg, subject, body)
-        return True, f"Emailed to {', '.join(recipients)}"
-    except Exception as exc:
-        return False, f"Email failed ({type(exc).__name__}): {exc}"
 
 
 def _deliver_manual_alert(
@@ -476,6 +515,17 @@ def render_alerts(conn, role: str, is_default_scenario: bool = True, username: s
                         smtp_opts["smtp_sender"] = s3.text_input("Sender Email", value=smtp_opts["smtp_sender"], key="sm_smtp_sender")
                         smtp_opts["smtp_user"] = s4.text_input("SMTP Username", value=smtp_opts["smtp_user"], placeholder="Defaults to sender email", key="sm_smtp_user")
                         smtp_opts["smtp_password"] = st.text_input("SMTP App Password", value=smtp_opts["smtp_password"], type="password", key="sm_smtp_pwd")
+                        if st.button("Send Test Email", key="sm_smtp_test"):
+                            test_ok, test_msg = _send_email_alert(
+                                to_email=to_email,
+                                subject="SmartMaint SMTP test",
+                                body="Test only. SMTP email sending from SmartMaint is working.",
+                                **smtp_opts,
+                            )
+                            if test_ok:
+                                st.success(test_msg)
+                            else:
+                                st.error(test_msg)
 
                 with st.form(f"sm_manual_alert_form_{picked_idx}", clear_on_submit=False):
                     f1, f2, f3 = st.columns(3)
