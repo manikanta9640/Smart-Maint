@@ -103,6 +103,10 @@ def _safe_list(conn, query: str, col: str) -> list[str]:
             return []
         return [str(v) for v in df[col].dropna().tolist()]
     except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         return []
 
 

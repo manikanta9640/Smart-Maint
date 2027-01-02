@@ -1,7 +1,8 @@
-streamlit
-pandas
+streamlit>=1.48.0
+pandas>=2.1.0
 plotly
 numpy
 scikit-learn
 psycopg2-binary
-pyodbc
+# Local SQL Server only (omit on Streamlit Cloud Linux builds):
+# pyodbc
