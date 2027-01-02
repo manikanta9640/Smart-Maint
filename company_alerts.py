@@ -1,372 +1,235 @@
-
 """Run beside db_config.py. No inventory changes or automatic seeding."""
-
 import argparse
 import os
+import re
 import smtplib
 import sqlite3
 import ssl
 import time
-
 from contextlib import closing
 from datetime import datetime
-from email.headerregistry import Address
 from email.message import EmailMessage
+from email.headerregistry import Address
 from pathlib import Path
-
+from types import SimpleNamespace
 import pandas as pd
 
-
 SQL = """
-    SELECT
-        p.part_id,
-        p.canonical_name,
-        p.stock_on_hand,
-        p.reorder_point,
-        p.safety_stock,
-        p.open_po_qty,
-        f.days_of_supply,
-        f.shortage_alert_level,
-        f.recommended_reorder_qty,
-        f.computed_at
-    FROM dbo.spare_parts AS p
-    LEFT JOIN dbo.demand_forecasts_and_alerts AS f
-        ON f.part_id = p.part_id
-"""
-
+                SELECT p.part_id, p.canonical_name, p.stock_on_hand, p.reorder_point,
+                       p.safety_stock, p.open_po_qty, f.days_of_supply,
+                       f.shortage_alert_level, f.recommended_reorder_qty, f.computed_at
+                FROM dbo.spare_parts AS p
+                LEFT JOIN dbo.demand_forecasts_and_alerts AS f ON f.part_id = p.part_id
+            """
 
 def stock_alerts(data, days):
     """One alert per part, with actual shortages taking priority."""
-
     df = data.copy()
-
-    for key in (
-        "stock_on_hand",
-        "reorder_point",
-        "safety_stock",
-        "days_of_supply"
-    ):
+    for key in ("stock_on_hand", "reorder_point", "safety_stock", "days_of_supply"):
         df[key] = pd.to_numeric(df[key], errors="coerce")
-
     qty = df["stock_on_hand"]
     remaining = df["days_of_supply"]
-
     df["Alert"] = ""
     df["order"] = 99
-
     rules = [
         (qty <= 0, "Out of stock"),
         (qty <= df["safety_stock"], "At or below safety stock"),
         (qty <= df["reorder_point"], "Reorder point reached"),
         (remaining.between(0, days), "Running low soon"),
-        (
-            df["shortage_alert_level"].isin(["Critical", "Warning"]),
-            "Forecast shortage"
-        ),
-        (
-            qty.isna()
-            | df["reorder_point"].isna()
-            | df["safety_stock"].isna(),
-            "Check inventory data"
-        ),
+        (df["shortage_alert_level"].isin(["Critical", "Warning"]), "Forecast shortage"),
+        (qty.isna() | df["reorder_point"].isna() | df["safety_stock"].isna(), "Check inventory data"),
     ]
-
     for rank, (condition, label) in enumerate(rules):
         mask = condition.fillna(False) & df["Alert"].eq("")
         df.loc[mask, "Alert"] = label
         df.loc[mask, "order"] = rank
-
-    return df[df["order"] < 99].sort_values(
-        ["order", "days_of_supply", "stock_on_hand"]
-    )
+    return df[df["order"] < 99].sort_values(["order", "days_of_supply", "stock_on_hand"])
 
 
 def describe(row):
-    """Create a readable stock alert message."""
-
     def value(key):
         v = row[key]
         return "unknown" if pd.isna(v) else str(v)
+    return (f"{row['canonical_name']} ({row['part_id']}) — {row['Alert']}\n"
+            f"Available: {value('stock_on_hand')} | Reorder point: {value('reorder_point')} | "
+            f"Safety stock: {value('safety_stock')}\n"
+            f"On order: {value('open_po_qty')} | Suggested order: {value('recommended_reorder_qty')}\n"
+            f"Estimated days left: {value('days_of_supply')} | Forecast date: {value('computed_at')}")
 
-    return (
-        f"{row['canonical_name']} ({row['part_id']}) — {row['Alert']}\n"
-        f"Available: {value('stock_on_hand')} | "
-        f"Reorder point: {value('reorder_point')} | "
-        f"Safety stock: {value('safety_stock')}\n"
-        f"On order: {value('open_po_qty')} | "
-        f"Suggested order: {value('recommended_reorder_qty')}\n"
-        f"Estimated days left: {value('days_of_supply')} | "
-        f"Forecast date: {value('computed_at')}"
+
+def validate_email_address(addr):
+    """Validate and return a single email address without header characters."""
+    cleaned = (addr or "").strip()
+    if not cleaned or "\r" in cleaned or "\n" in cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid email address: {cleaned or '(empty)'}")
+    try:
+        parsed = Address(addr_spec=cleaned)
+    except Exception as exc:
+        raise ValueError(f"Invalid email address: {cleaned}") from exc
+    if not parsed.username or not parsed.domain:
+        raise ValueError(f"Enter a complete email address: {cleaned}")
+    return cleaned
+
+
+def parse_recipients(raw):
+    """Parse comma- or semicolon-separated email addresses into a validated list."""
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        items = re.split(r"[,;]+", str(raw or ""))
+    recipients = [validate_email_address(item) for item in items if str(item).strip()]
+    if not recipients:
+        raise ValueError("Enter at least one recipient email address.")
+    # Preserve order while removing duplicates case-insensitively.
+    seen = set()
+    unique = []
+    for addr in recipients:
+        key = addr.lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(addr)
+    return unique
+
+
+def format_alert_email(alerts, custom_note=""):
+    """Build a subject and plain-text body for selected stock alert rows."""
+    records = alerts.to_dict("records")
+    subject = f"SmartMaint | {len(records)} manual stock alert{'s' if len(records) != 1 else ''}"
+    parts = [f"Manual inventory alert {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}"]
+    note = (custom_note or "").strip()
+    if note:
+        parts.append(f"Note: {note}")
+    parts.extend(describe(row) for row in records)
+    parts.append("Check outstanding orders before purchasing.")
+    return subject, "\n\n".join(parts)
+
+
+def build_smtp_config(sender, to, host, port=587, user="", password=""):
+    """Validate and construct an SMTP configuration object for send()."""
+    clean_sender = validate_email_address(sender)
+    recipients = parse_recipients(to)
+    clean_host = (host or "").strip()
+    if not clean_host or "\r" in clean_host or "\n" in clean_host:
+        raise ValueError("Enter a valid SMTP hostname.")
+    try:
+        clean_port = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("SMTP port must be 587 or 465.") from exc
+    if clean_port not in (465, 587):
+        raise ValueError("Use SMTP port 587 (STARTTLS) or 465 (SSL).")
+    clean_user = (user or "").strip() or clean_sender
+    clean_password = (password or "").replace(" ", "")
+    if not clean_password:
+        raise ValueError("Enter your SMTP password or app password.")
+    return SimpleNamespace(
+        sender=clean_sender,
+        to=", ".join(recipients),
+        recipients=recipients,
+        host=clean_host,
+        port=clean_port,
+        user=clean_user,
+        password=clean_password,
     )
 
 
 def send(cfg, subject, body):
-    """Send an email using SMTP."""
-
+    clean_subject = re.sub(r"[\r\n]+", " ", str(subject)).strip()
+    if not clean_subject:
+        raise ValueError("Email subject cannot be empty.")
+    recipients = parse_recipients(cfg.to)
     msg = EmailMessage()
-    msg["From"] = cfg.sender
-    msg["To"] = cfg.to
-    msg["Subject"] = subject
+    msg["From"] = validate_email_address(cfg.sender)
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = clean_subject
     msg.set_content(body)
-
-    context = ssl.create_default_context()
-    stage = "connecting"
-
-    try:
-        if cfg.port == 465:
-            with smtplib.SMTP_SSL(
-                cfg.host,
-                cfg.port,
-                timeout=30,
-                context=context
-            ) as server:
-
-                stage = "logging in"
-                server.login(cfg.user, cfg.password)
-
-                stage = "sending email"
-                server.send_message(msg)
-
-        elif cfg.port == 587:
-            with smtplib.SMTP(
-                cfg.host,
-                cfg.port,
-                timeout=30
-            ) as server:
-
-                stage = "SMTP handshake"
-                server.ehlo()
-
-                stage = "STARTTLS"
-                server.starttls(context=context)
-                server.ehlo()
-
-                stage = "logging in"
-                server.login(cfg.user, cfg.password)
-
-                stage = "sending email"
-                server.send_message(msg)
-
-        else:
-            raise ValueError("SMTP port must be 465 or 587")
-
-    except Exception as exc:
-        print(
-            f"SMTP FAILED during {stage}: "
-            f"{type(exc).__name__}: {exc}",
-            flush=True
-        )
-        raise
+    ctx = ssl.create_default_context()
+    if cfg.port == 465:
+        client = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=25, context=ctx)
+    else:
+        client = smtplib.SMTP(cfg.host, cfg.port, timeout=25)
+    with client:
+        if cfg.port != 465:
+            client.starttls(context=ctx)
+        client.login(cfg.user, cfg.password)
+        client.send_message(msg)
 
 
 def notify(alerts, state, scope, deliver):
-    """Save alert state only after successful email delivery."""
-
+    # Serialize simultaneous checks and save state only after SMTP acceptance.
     with closing(sqlite3.connect(state, timeout=60)) as db, db:
-
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS sent (
-                scope TEXT,
-                part TEXT,
-                severity INTEGER,
-                PRIMARY KEY(scope, part)
-            )
-        """)
-
+        db.execute("CREATE TABLE IF NOT EXISTS sent(scope TEXT, part TEXT, severity INTEGER, PRIMARY KEY(scope,part))")
         db.execute("BEGIN IMMEDIATE")
-
-        old = dict(
-            db.execute(
-                "SELECT part, severity FROM sent WHERE scope = ?",
-                (scope,)
-            )
-        )
-
-        current = {}
-        lines = []
-
+        old = dict(db.execute("SELECT part,severity FROM sent WHERE scope=?", (scope,)))
+        current, lines = {}, []
         for row in alerts.to_dict("records"):
-            part = str(row["part_id"])
-            rank = int(row["order"])
-
+            part, rank = str(row["part_id"]), int(row["order"])
             current[part] = rank
-
             if rank < old.get(part, 99):
                 lines.append(describe(row))
-
         if lines:
-            deliver(
-                f"SmartMaint | {len(lines)} new or worsening stock alerts",
-                (
-                    f"Inventory check "
-                    f"{datetime.now().astimezone():%Y-%m-%d %H:%M %Z}\n\n"
-                    + "\n\n".join(lines)
-                    + "\n\nCheck outstanding orders before purchasing."
-                )
-            )
-
-        db.execute(
-            "DELETE FROM sent WHERE scope = ?",
-            (scope,)
-        )
-
-        db.executemany(
-            "INSERT INTO sent VALUES (?, ?, ?)",
-            [
-                (scope, part, severity)
-                for part, severity in current.items()
-            ]
-        )
-
+            deliver(f"SmartMaint | {len(lines)} new or worsening stock alerts",
+                    f"Inventory check {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}\n\n"
+                    + "\n\n".join(lines) + "\n\nCheck outstanding orders before purchasing.")
+        db.execute("DELETE FROM sent WHERE scope=?", (scope,))
+        db.executemany("INSERT INTO sent VALUES (?,?,?)", [(scope,k,v) for k,v in current.items()])
         return len(lines)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-
-    parser.add_argument(
-        "mode",
-        choices=["preview", "test", "once", "watch"],
-        nargs="?",
-        default="preview"
-    )
-
-    parser.add_argument(
-        "--server",
-        default=os.getenv("SMARTMAINT_SERVER", r".\SQLEXPRESS")
-    )
-
-    parser.add_argument(
-        "--database",
-        default=os.getenv("SMARTMAINT_DB", "SmartMaint")
-    )
-
-    parser.add_argument("--days", type=int, default=7)
-    parser.add_argument("--seconds", type=int, default=60)
-
-    cfg = parser.parse_args()
-
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode", choices=["preview","test","once","watch"], nargs="?", default="preview")
+    p.add_argument("--server", default=os.getenv("SMARTMAINT_SERVER", r".\SQLEXPRESS"))
+    p.add_argument("--database", default=os.getenv("SMARTMAINT_DB","SmartMaint"))
+    p.add_argument("--days", type=int, default=7)
+    p.add_argument("--seconds", type=int, default=60)
+    cfg = p.parse_args()
     if not 1 <= cfg.days <= 60 or cfg.seconds < 30:
-        parser.error("Use 1–60 days and an interval of at least 30 seconds.")
-
+        p.error("Use 1–60 days and an interval of at least 30 seconds.")
     if cfg.mode != "preview":
-
         cfg.to = input("Company recipient email: ").strip()
         cfg.sender = input("Sender email: ").strip()
-
         for addr in (cfg.to, cfg.sender):
             if not Address(addr_spec=addr).domain:
-                parser.error("Enter a single complete email address.")
-
+                p.error("Enter a single complete email address.")
         cfg.host = input("Approved SMTP hostname: ").strip()
-
-        cfg.port = int(
-            input("SMTP port [587 STARTTLS or 465 SSL]: ") or 587
-        )
-
-        cfg.user = (
-            input("SMTP username [Enter for sender email]: ").strip()
-            or cfg.sender
-        )
-
-        if not cfg.host or cfg.port not in (465, 587):
-            parser.error("Supply a host and port 587 or 465.")
-
-        print(
-            f"Mode {cfg.mode} | From {cfg.sender} "
-            f"to {cfg.to} via {cfg.host}"
-        )
-
+        cfg.port = int(input("SMTP port [587 STARTTLS or 465 SSL]: ") or 587)
+        cfg.user = input("SMTP username [Enter for sender email]: ").strip() or cfg.sender
+        if not cfg.host or cfg.port not in (465,587):
+            p.error("Supply a host and port 587 or 465.")
+        print(f"Mode {cfg.mode} | From {cfg.sender} to {cfg.to} via {cfg.host}")
         if cfg.mode != "test":
-            print(
-                f"Inventory from {cfg.server} / {cfg.database}. "
-                "Verify this is approved company data."
-            )
-
+            print(f"Inventory from {cfg.server} / {cfg.database}. Verify this is approved company data.")
         if input("Type SEND to confirm: ").strip() != "SEND":
             return
-
-        cfg.password = input(
-            "SMTP app password (visible): "
-        ).replace(" ", "")
-
+        cfg.password = input("SMTP app password (visible): ").replace(" ", "")
         if cfg.mode == "test":
-            send(
-                cfg,
-                "SmartMaint email test",
-                "Test only. No inventory information is included."
-            )
-
+            send(cfg, "SmartMaint email test", "Test only. No inventory information is included.")
             print("Test accepted by the mail server. Check the recipient inbox.")
             return
-
     from db_config import get_connection, read_sql_df
-
     state = Path.home() / ".smartmaint_mail.sqlite3"
-
     while True:
         try:
-            with closing(
-                get_connection(
-                    server=cfg.server,
-                    database=cfg.database,
-                    username="",
-                    password="",
-                    trusted_connection=True
-                )
-            ) as conn:
-
+            with closing(get_connection(server=cfg.server, database=cfg.database,
+                        username="", password="", trusted_connection=True)) as conn:
                 data = read_sql_df(SQL, conn)
-
             if not isinstance(data, pd.DataFrame) or data.empty:
-                raise ValueError(
-                    "Inventory unavailable or empty. "
-                    "Previous alert state preserved."
-                )
-
+                raise ValueError("Inventory unavailable or empty. Previous alert state preserved.")
             alerts = stock_alerts(data, cfg.days)
-
             if cfg.mode == "preview":
-                print(
-                    "\n\n".join(
-                        map(describe, alerts.to_dict("records"))
-                    ) or "No stock alerts."
-                )
+                print("\n\n".join(map(describe,alerts.to_dict("records"))) or "No stock alerts.")
                 return
-
-            scope = repr((cfg.server, cfg.database, cfg.to))
-
-            count = notify(
-                alerts,
-                state,
-                scope,
-                lambda subject, body: send(cfg, subject, body)
-            )
-
-            print(
-                f"{datetime.now():%H:%M:%S} | "
-                f"{len(alerts)} active | {count} emailed",
-                flush=True
-            )
-
+            scope = repr((cfg.server,cfg.database,cfg.to))
+            n = notify(alerts, state, scope, lambda subject,body: send(cfg,subject,body))
+            print(f"{datetime.now():%H:%M:%S} | {len(alerts)} active | {n} emailed", flush=True)
         except smtplib.SMTPAuthenticationError:
-            raise SystemExit(
-                "SMTP login rejected. Check the sender account "
-                "and approved SMTP settings."
-            )
-
+            raise SystemExit("SMTP login rejected. Check the sender account and approved SMTP settings.")
         except Exception as exc:
-            print(
-                f"Check failed: {type(exc).__name__}: {exc}",
-                flush=True
-            )
-
+            print(f"Check failed: {type(exc).__name__}: {exc}", flush=True)
             if cfg.mode != "watch":
                 raise SystemExit(1)
-
         if cfg.mode != "watch":
             return
-
         time.sleep(cfg.seconds)
 
 
