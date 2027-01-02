@@ -1,7 +1,6 @@
 """Run beside db_config.py. No inventory changes or automatic seeding."""
 import argparse
 import os
-import re
 import smtplib
 import sqlite3
 import ssl
@@ -11,7 +10,6 @@ from datetime import datetime
 from email.message import EmailMessage
 from email.headerregistry import Address
 from pathlib import Path
-from types import SimpleNamespace
 import pandas as pd
 
 SQL = """
@@ -57,90 +55,9 @@ def describe(row):
             f"Estimated days left: {value('days_of_supply')} | Forecast date: {value('computed_at')}")
 
 
-def validate_email_address(addr):
-    """Validate and return a single email address without header characters."""
-    cleaned = (addr or "").strip()
-    if not cleaned or "\r" in cleaned or "\n" in cleaned or any(ch.isspace() for ch in cleaned):
-        raise ValueError(f"Invalid email address: {cleaned or '(empty)'}")
-    try:
-        parsed = Address(addr_spec=cleaned)
-    except Exception as exc:
-        raise ValueError(f"Invalid email address: {cleaned}") from exc
-    if not parsed.username or not parsed.domain:
-        raise ValueError(f"Enter a complete email address: {cleaned}")
-    return cleaned
-
-
-def parse_recipients(raw):
-    """Parse comma- or semicolon-separated email addresses into a validated list."""
-    if isinstance(raw, (list, tuple)):
-        items = list(raw)
-    else:
-        items = re.split(r"[,;]+", str(raw or ""))
-    recipients = [validate_email_address(item) for item in items if str(item).strip()]
-    if not recipients:
-        raise ValueError("Enter at least one recipient email address.")
-    # Preserve order while removing duplicates case-insensitively.
-    seen = set()
-    unique = []
-    for addr in recipients:
-        key = addr.lower()
-        if key not in seen:
-            seen.add(key)
-            unique.append(addr)
-    return unique
-
-
-def format_alert_email(alerts, custom_note=""):
-    """Build a subject and plain-text body for selected stock alert rows."""
-    records = alerts.to_dict("records")
-    subject = f"SmartMaint | {len(records)} manual stock alert{'s' if len(records) != 1 else ''}"
-    parts = [f"Manual inventory alert {datetime.now().astimezone():%Y-%m-%d %H:%M %Z}"]
-    note = (custom_note or "").strip()
-    if note:
-        parts.append(f"Note: {note}")
-    parts.extend(describe(row) for row in records)
-    parts.append("Check outstanding orders before purchasing.")
-    return subject, "\n\n".join(parts)
-
-
-def build_smtp_config(sender, to, host, port=587, user="", password=""):
-    """Validate and construct an SMTP configuration object for send()."""
-    clean_sender = validate_email_address(sender)
-    recipients = parse_recipients(to)
-    clean_host = (host or "").strip()
-    if not clean_host or "\r" in clean_host or "\n" in clean_host:
-        raise ValueError("Enter a valid SMTP hostname.")
-    try:
-        clean_port = int(port)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("SMTP port must be 587 or 465.") from exc
-    if clean_port not in (465, 587):
-        raise ValueError("Use SMTP port 587 (STARTTLS) or 465 (SSL).")
-    clean_user = (user or "").strip() or clean_sender
-    clean_password = (password or "").replace(" ", "")
-    if not clean_password:
-        raise ValueError("Enter your SMTP password or app password.")
-    return SimpleNamespace(
-        sender=clean_sender,
-        to=", ".join(recipients),
-        recipients=recipients,
-        host=clean_host,
-        port=clean_port,
-        user=clean_user,
-        password=clean_password,
-    )
-
-
 def send(cfg, subject, body):
-    clean_subject = re.sub(r"[\r\n]+", " ", str(subject)).strip()
-    if not clean_subject:
-        raise ValueError("Email subject cannot be empty.")
-    recipients = parse_recipients(cfg.to)
     msg = EmailMessage()
-    msg["From"] = validate_email_address(cfg.sender)
-    msg["To"] = ", ".join(recipients)
-    msg["Subject"] = clean_subject
+    msg['From'], msg['To'], msg['Subject'] = cfg.sender, cfg.to, subject
     msg.set_content(body)
     ctx = ssl.create_default_context()
     if cfg.port == 465:
