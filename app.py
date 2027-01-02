@@ -20,6 +20,9 @@ from styles import (
     make_risk_gauge,
     render_capacity_bar,
     render_hero_header,
+    render_sidebar_brand,
+    render_sidebar_delta_note,
+    render_sidebar_pulse,
     render_stat_strip,
     style_activity_groups_table,
     style_aliases_table,
@@ -30,7 +33,7 @@ from styles import (
     style_health_chart,
     style_priorities_table,
 )
-from web_alerts import render_alerts
+from web_alerts import count_unread_alerts, render_alerts
 
 st.set_page_config(
     page_title="SmartMaint AI Spare Parts & Maintenance Planner",
@@ -67,15 +70,23 @@ render_hero_header(
     pills=["Predictive Risk Scoring", "Demand Forecasting", "In-App & Email Alerts", "NL Planning Assistant"],
 )
 
-with st.sidebar:
-    st.header("Scenario & Simulation Controls")
-    horizon_days = st.slider("Forecast Horizon (Days)", min_value=14, max_value=60, value=30, step=7)
-    demand_mult = st.slider("Production Demand Multiplier", min_value=0.7, max_value=1.6, value=1.0, step=0.1)
-    lead_time_mult = st.slider("Supplier Delay Multiplier", min_value=0.8, max_value=2.0, value=1.0, step=0.1)
+st.session_state.setdefault("sb_horizon", 30)
+st.session_state.setdefault("sb_demand", 1.0)
+st.session_state.setdefault("sb_lead", 1.0)
 
-    recalc_clicked = st.button("Recalculate AI Plan", type="primary", width="stretch")
-    confirm = st.checkbox("Yes, erase all data and load sample data")
-    reseed_clicked = st.button("Load sample data (admin)", disabled=not confirm, width="stretch")
+
+def _apply_scenario(horizon: int, demand: float, lead: float) -> None:
+    st.session_state["sb_horizon"] = horizon
+    st.session_state["sb_demand"] = demand
+    st.session_state["sb_lead"] = lead
+
+
+is_baseline_now = (
+    st.session_state["sb_horizon"] == 30
+    and abs(float(st.session_state["sb_demand"]) - 1.0) < 1e-6
+    and abs(float(st.session_state["sb_lead"]) - 1.0) < 1e-6
+)
+render_sidebar_brand(is_default=is_baseline_now)
 
 try:
     conn = get_connection()
@@ -86,10 +97,55 @@ except Exception as exc:
 
 try:
     user = require_login(conn)
-    page = st.sidebar.radio("Page", ["Dashboard", "Enter data"] if user["role"] != "viewer" else ["Dashboard"])
+    nav_options = ["Dashboard", "Enter data"] if user["role"] != "viewer" else ["Dashboard"]
+    if st.session_state.get("sb_page") not in nav_options:
+        st.session_state["sb_page"] = "Dashboard"
+    with st.sidebar:
+        st.markdown('<div class="sm-sb-section">Navigation</div>', unsafe_allow_html=True)
+        page = st.radio("Page", nav_options, key="sb_page", label_visibility="collapsed")
+        sidebar_pulse_slot = st.empty()
+
     if page == "Enter data":
+        st.sidebar.divider()
+        st.sidebar.info("Switch to **Dashboard** to run what-if scenarios, view forecasts, and send alerts.")
         render_entry(conn)
         st.stop()
+
+    with st.sidebar:
+        st.divider()
+        st.markdown('<div class="sm-sb-section">Quick Scenario Presets</div>', unsafe_allow_html=True)
+        p1, p2, p3 = st.columns(3)
+        p1.button("Base", on_click=_apply_scenario, args=(30, 1.0, 1.0), width="stretch", help="Default 30d, 1.0x demand, 1.0x delay")
+        p2.button("Peak", on_click=_apply_scenario, args=(44, 1.3, 1.1), width="stretch", help="Peak load: 44d, 1.3x demand, 1.1x delay")
+        p3.button("Delay", on_click=_apply_scenario, args=(58, 1.1, 1.6), width="stretch", help="Supply delay: 58d, 1.1x demand, 1.6x delay")
+
+        st.markdown('<div class="sm-sb-section">Simulation Controls</div>', unsafe_allow_html=True)
+        horizon_days = st.slider("Forecast Horizon (Days)", min_value=14, max_value=60, step=7, key="sb_horizon")
+        demand_mult = st.slider("Production Demand Multiplier", min_value=0.7, max_value=1.6, step=0.1, key="sb_demand")
+        lead_time_mult = st.slider("Supplier Delay Multiplier", min_value=0.8, max_value=2.0, step=0.1, key="sb_lead")
+        render_sidebar_delta_note(horizon_days, demand_mult, lead_time_mult)
+
+        a1, a2 = st.columns([1.4, 1.0])
+        recalc_clicked = a1.button("Recalculate", type="primary", width="stretch")
+        a2.button("Reset", on_click=_apply_scenario, args=(30, 1.0, 1.0), disabled=is_baseline_now, width="stretch")
+
+        if user["role"] in ("admin", "editor"):
+            if st.button("🚨 Draft Urgent Alert", key="sb_quick_alert", width="stretch"):
+                st.session_state["sm_alert_prefill"] = {
+                    "severity": "Critical",
+                    "subject": "Urgent Maintenance / Stock Review",
+                    "message": "Please review current high-risk assets and critical spare shortages on the dashboard.",
+                    "asset_id": None,
+                    "part_id": None,
+                }
+                st.rerun()
+
+        reseed_clicked = False
+        if user["role"] == "admin":
+            st.divider()
+            with st.expander("Sample Data Tools (admin)"):
+                confirm = st.checkbox("Yes, erase all data and load sample data")
+                reseed_clicked = st.button("Load sample data", disabled=not confirm, width="stretch")
 
     def count(table):
         return int(read_sql_df(f"SELECT COUNT(*) AS cnt FROM dbo.{table}", conn).iloc[0]["cnt"])
@@ -149,6 +205,14 @@ try:
     critical_shortages = int((forecasts_df["shortage_alert_level"].isin(["Critical", "Warning"])).sum())
     reorder_spend = float((forecasts_df["recommended_reorder_qty"] * forecasts_df["unit_cost"]).sum())
     holding_saved = float(forecasts_df["estimated_holding_cost_saved"].sum())
+    unread_sidebar_cnt = count_unread_alerts(conn, user["role"], user["name"])
+    render_sidebar_pulse(
+        sidebar_pulse_slot,
+        assets_cnt=len(priorities_df),
+        high_risk_cnt=high_risk_cnt,
+        shortage_cnt=critical_shortages,
+        unread_cnt=unread_sidebar_cnt,
+    )
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("High-Risk Assets (score 50+)", high_risk_cnt, f"of {len(priorities_df)} monitored")

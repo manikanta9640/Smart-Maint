@@ -399,6 +399,18 @@ def _render_alert_card(conn, row: dict, role: str, username: str) -> None:
                 st.rerun()
 
 
+def count_unread_alerts(conn, role: str, username: str) -> int:
+    """Return the number of unread manual alerts visible to the current user."""
+    try:
+        ensure_alerts_table(conn)
+        df = _fetch_alerts(conn, role, username)
+        if df.empty:
+            return 0
+        return int((df["acknowledged"] == 0).sum())
+    except Exception:
+        return 0
+
+
 def render_alerts(conn, role: str, is_default_scenario: bool = True, username: str | None = None) -> None:
     """Render live stock alert banner and full in-website manual alert sender & inbox."""
     ensure_alerts_table(conn)

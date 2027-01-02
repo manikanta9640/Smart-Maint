@@ -151,11 +151,119 @@ h1, h2, h3, h4 {
     border-radius: 9px;
 }
 [data-testid="stSidebar"] button[kind="secondary"]:hover {
-    background: rgba(59, 130, 246, 0.25);
+    background: rgba(59, 130, 246, 0.30);
     border-color: #60a5fa;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
 }
 [data-testid="stSidebar"] button[kind="secondary"]:disabled {
     opacity: 0.45;
+}
+[data-testid="stSidebar"] hr {
+    border-color: rgba(148, 163, 184, 0.22);
+    margin: 0.7rem 0;
+}
+[data-testid="stSidebar"] [data-testid="stSlider"] [data-baseweb="slider"] div[role="slider"] {
+    background-color: #38bdf8 !important;
+    border: 2px solid #0f172a !important;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.28);
+}
+
+/* Interactive Sidebar Brand, Status Pill & Mini Pulse Grid */
+.sm-sb-brand {
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.32) 0%, rgba(15, 23, 42, 0.65) 100%);
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    border-radius: 13px;
+    padding: 0.75rem 0.9rem;
+    margin-bottom: 0.7rem;
+}
+.sm-sb-brand-title {
+    font-size: 1.08rem;
+    font-weight: 800;
+    color: #f8fafc;
+    letter-spacing: -0.01em;
+    margin: 0 0 0.22rem 0;
+}
+.sm-sb-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 0.14rem 0.55rem;
+    border-radius: 999px;
+}
+.sm-sb-status-live {
+    background: rgba(16, 185, 129, 0.22);
+    color: #a7f3d0;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+}
+.sm-sb-status-sim {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.sm-sb-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+}
+.sm-sb-dot-live { background: #34d399; box-shadow: 0 0 8px #34d399; }
+.sm-sb-dot-sim  { background: #fbbf24; box-shadow: 0 0 8px #fbbf24; }
+.sm-sb-section {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: #94a3b8 !important;
+    margin: 0.55rem 0 0.35rem 0;
+}
+.sm-sb-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.48rem;
+    margin: 0.3rem 0 0.65rem 0;
+}
+.sm-sb-stat {
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 10px;
+    padding: 0.52rem 0.62rem;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.sm-sb-stat:hover {
+    border-color: #60a5fa;
+    transform: translateY(-1px);
+}
+.sm-sb-stat-val {
+    font-size: 1.25rem;
+    font-weight: 800;
+    line-height: 1.1;
+    color: #f8fafc;
+}
+.sm-sb-stat-lbl {
+    font-size: 0.68rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #cbd5e1;
+    margin-top: 0.12rem;
+}
+.sm-sb-stat-crit { border-left: 3px solid #f87171; }
+.sm-sb-stat-warn { border-left: 3px solid #fb923c; }
+.sm-sb-stat-info { border-left: 3px solid #38bdf8; }
+.sm-sb-stat-ok   { border-left: 3px solid #34d399; }
+.sm-sb-delta {
+    background: rgba(37, 99, 235, 0.20);
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    border-radius: 9px;
+    padding: 0.42rem 0.65rem;
+    font-size: 0.78rem;
+    color: #e2e8f0;
+    margin: 0.25rem 0 0.55rem 0;
 }
 
 /* Sidebar User Profile Card */
@@ -581,6 +689,81 @@ def render_user_badge(name: str, role: str) -> None:
         <div class="sm-user-card">
             <div class="sm-user-name">👤 {html.escape(name)}</div>
             <span class="sm-role-badge sm-role-{role_key}">{html.escape(role)}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_sidebar_brand(is_default: bool = True) -> None:
+    """Render a styled brand card with live/what-if indicator at the top of the sidebar."""
+    if is_default:
+        status_cls, dot_cls, status_txt = "sm-sb-status-live", "sm-sb-dot-live", "Live Baseline"
+    else:
+        status_cls, dot_cls, status_txt = "sm-sb-status-sim", "sm-sb-dot-sim", "What-If Mode"
+    st.sidebar.markdown(
+        f"""
+        <div class="sm-sb-brand">
+            <div class="sm-sb-brand-title">⚙️ SmartMaint AI</div>
+            <span class="sm-sb-status {status_cls}">
+                <span class="sm-sb-dot {dot_cls}"></span>{status_txt}
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_sidebar_pulse(
+    slot,
+    *,
+    assets_cnt: int,
+    high_risk_cnt: int,
+    shortage_cnt: int,
+    unread_cnt: int,
+) -> None:
+    """Render a compact 2x2 dark-glass live pulse grid inside a sidebar placeholder."""
+    risk_cls = "sm-sb-stat-crit" if high_risk_cnt > 0 else "sm-sb-stat-ok"
+    short_cls = "sm-sb-stat-warn" if shortage_cnt > 0 else "sm-sb-stat-ok"
+    unread_cls = "sm-sb-stat-info" if unread_cnt > 0 else "sm-sb-stat-ok"
+    slot.markdown(
+        f"""
+        <div>
+            <div class="sm-sb-section">Live Plant Pulse</div>
+            <div class="sm-sb-grid">
+                <div class="sm-sb-stat sm-sb-stat-info">
+                    <div class="sm-sb-stat-val">{assets_cnt}</div>
+                    <div class="sm-sb-stat-lbl">Assets</div>
+                </div>
+                <div class="sm-sb-stat {risk_cls}">
+                    <div class="sm-sb-stat-val">{high_risk_cnt}</div>
+                    <div class="sm-sb-stat-lbl">High Risk</div>
+                </div>
+                <div class="sm-sb-stat {short_cls}">
+                    <div class="sm-sb-stat-val">{shortage_cnt}</div>
+                    <div class="sm-sb-stat-lbl">Shortages</div>
+                </div>
+                <div class="sm-sb-stat {unread_cls}">
+                    <div class="sm-sb-stat-val">{unread_cnt}</div>
+                    <div class="sm-sb-stat-lbl">Unread Alerts</div>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_sidebar_delta_note(horizon_days: int, demand_mult: float, lead_time_mult: float) -> None:
+    """Show a live summary of how the current scenario compares to baseline."""
+    d_pct = int(round((demand_mult - 1.0) * 100))
+    l_pct = int(round((lead_time_mult - 1.0) * 100))
+    st.sidebar.markdown(
+        f"""
+        <div class="sm-sb-delta">
+            📅 <b>{horizon_days}d</b> &nbsp;•&nbsp;
+            Demand <b>{d_pct:+d}%</b> &nbsp;•&nbsp;
+            Lead time <b>{l_pct:+d}%</b>
         </div>
         """,
         unsafe_allow_html=True,
